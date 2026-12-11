@@ -273,13 +273,22 @@ html, body { max-width: 100%; overflow-x: hidden; }
 body { margin: 0; }
 #root { max-width: 100%; }
 .sc-file-card { width: 100%; max-width: 1100px; margin: 0 auto; padding: 14px 12px 28px; overflow-wrap: anywhere; }
-.sc-file-card img, .sc-file-card svg, .sc-file-card video { max-width: 100%; height: auto; }
+.sc-file-card video { max-width: 100%; height: auto; }
+
+/* الهيدر: اللوجو في سطر واحد مع العنوان، بارتفاع معقول على الموبايل. */
+.sc-brand { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; margin-bottom: 6px; }
+.sc-logo { height: 44px; width: auto; max-width: 45vw; flex: none; }
+.sc-title { flex: 1 1 auto; min-width: 0; font-size: 24px; line-height: 1.15; margin: 0; }
+@media (max-width: 600px) {
+  .sc-brand { gap: 8px; }
+  .sc-logo { height: 34px; max-width: 34vw; }
+  .sc-title { font-size: 16px; }
+  .sc-file-card { padding: 10px 8px 24px; }
+}
+@media (max-width: 380px) { .sc-logo { height: 30px; } .sc-title { font-size: 14px; } }
+
 .sc-owner-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
 .sc-owner-tabs button { flex: 1 1 22%; }
-@media (max-width: 430px) { .sc-file-card { padding: 10px 8px 24px; } }
-.sc-brand { flex-wrap: wrap; }
-.sc-title { flex: 1 1 200px; min-width: 0; overflow-wrap: break-word; }
-@media (max-width: 600px) { .sc-title { flex: 1 1 100%; font-size: 19px; } }
 
 </style>
 </head>
