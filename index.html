@@ -267,6 +267,14 @@ a.sc-student-btn, a.sc-student-btn:visited { display: inline-flex; align-items: 
 .sc-qr-name { margin: 6px 0 0; font-weight: 700; }
 .sc-qr-code { margin: 2px 0 0; font-size: 13px; opacity: .8; }
 
+
+/* ---- تعديلات الموبايل: مفيش سحب أفقي + كارت الكيو ار لوحده بلون المنصة ---- */
+/* الشريط السفلي كان بيمد بره عرض الشاشة (margin سالب ١٦px) فكان بيعمل سحب أفقي */
+.sc-owner-tabs { margin-left: 0; margin-right: 0; }
+/* مودال الكيو ار: الكود لوحده من غير اسم ولا رقم، واللون تيل غامق على أبيض */
+.sc-qr-box .sc-modal-title { display: none; }
+.sc-qr-name, .sc-qr-code { display: none; }
+.sc-qr-big svg path { fill: #0f3d41; }
 </style>
 </head>
 <body>
