@@ -321,6 +321,17 @@ a.sc-student-btn, a.sc-student-btn:visited { display: inline-flex; align-items: 
 /* زرار رسالة للطالب تحت رسالة ولي الأمر */
 .sc-gm-stack { display: flex; flex-direction: column; gap: 6px; align-items: stretch; min-width: 0; }
 .sc-gm-stack .sc-gm-btn { text-align: center; }
+
+/* ---- Payment panel in the platform palette: dark teal + soft gold ---- */
+.sc-mode.sc-mode-pay { border-color: rgba(216,181,106,.45); color: #e9d9a8; background: rgba(216,181,106,.07); }
+.sc-mode.sc-mode-pay.sc-mode-on { border-color: #d8b56a; color: #f6e7b8; background: linear-gradient(135deg, rgba(216,181,106,.24), rgba(11,63,61,.6)); box-shadow: inset 0 0 0 1px rgba(216,181,106,.18); }
+.sc-mode-banner.sc-mode-pay { border-color: #d8b56a; background: rgba(216,181,106,.10); }
+.sc-week-now { color: #d8b56a; }
+.sc-week-now + .sc-field { border: 1px solid rgba(216,181,106,.32); border-radius: 12px; padding: 12px 14px; margin-block: 12px; background: linear-gradient(135deg, rgba(6,40,43,.55), rgba(11,63,61,.35)); }
+.sc-week-now + .sc-field .sc-label { color: #9fd8cc; letter-spacing: .2px; }
+.sc-week-now + .sc-field .sc-input { border-color: rgba(216,181,106,.35); background: rgba(255,255,255,.06); }
+.sc-week-now + .sc-field .sc-manual { gap: 10px; flex-wrap: wrap; }
+.sc-week-now + .sc-field .sc-button { min-height: 44px; }
 </style>
 </head>
 <body>
