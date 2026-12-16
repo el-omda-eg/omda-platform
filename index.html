@@ -685,5 +685,25 @@ react-dom/cjs/react-dom.production.min.js:
   if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",wire);else wire();
 })();
 </script>
+<script>
+(function(){
+  var BUILD="2026-12-16T23-10Z";
+  function check(){
+    try{
+      fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
+        if(!j||!j.build||j.build===BUILD)return;
+        var k="omda-reloaded-for",last="";
+        try{last=sessionStorage.getItem(k)||""}catch(e){}
+        if(last===j.build)return;
+        try{sessionStorage.setItem(k,j.build)}catch(e){}
+        location.reload();
+      }).catch(function(){});
+    }catch(e){}
+  }
+  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",check);else check();
+  document.addEventListener("visibilitychange",function(){if(!document.hidden)check()});
+  setInterval(check,300000);
+})();
+</script>
 </body>
 </html>
