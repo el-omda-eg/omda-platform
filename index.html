@@ -479,7 +479,19 @@ react-dom/cjs/react-dom.production.min.js:
 */
 
 </script>
-<script>if("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").catch(function(){})});}</script>
+<script>(function(){
+if(!("serviceWorker" in navigator))return;
+var BUILD="2026-12-17T02-10Z";
+var had=!!navigator.serviceWorker.controller,once=false;
+navigator.serviceWorker.addEventListener("controllerchange",function(){
+  if(once||!had)return;once=true;
+  try{location.replace("./?b="+encodeURIComponent(BUILD))}catch(e){try{location.reload()}catch(e2){}}
+});
+window.addEventListener("load",function(){
+  navigator.serviceWorker.register("./sw.js?v="+encodeURIComponent(BUILD),{scope:"./",updateViaCache:"none"})
+    .then(function(reg){try{reg.update()}catch(e){}}).catch(function(){});
+});
+})();</script>
 <div id="omda-bk-bar" dir="rtl" hidden style="display:none!important;position:fixed;top:0;left:0;right:0;z-index:2147482000;background:#0b2f2d;color:#eaf7f4;border-bottom:1px solid #1f5f59;padding:8px 10px;display:flex;align-items:center;gap:8px;font-family:inherit;font-size:14px;line-height:1.5;box-shadow:0 2px 10px rgba(0,0,0,.35)">
 <div style="flex:1;min-width:0">خد نسخة احتياطية عشان بياناتك متضيعش.</div>
 <button id="omda-bk-open" type="button" style="background:#0e6b5f;color:#fff;border:1px solid #14897a;border-radius:10px;padding:7px 12px;font-size:14px;font-weight:700;white-space:nowrap">افتح</button>
@@ -718,7 +730,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-17T01-55Z";
+  var BUILD="2026-12-17T02-10Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -727,7 +739,7 @@ react-dom/cjs/react-dom.production.min.js:
         try{last=sessionStorage.getItem(k)||""}catch(e){}
         if(last===j.build)return;
         try{sessionStorage.setItem(k,j.build)}catch(e){}
-        location.reload();
+        location.replace("./?b="+encodeURIComponent(j.build));
       }).catch(function(){});
     }catch(e){}
   }
