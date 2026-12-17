@@ -1,7 +1,8 @@
 /**
  * منصة العمدة — بوابة المزامنة
  * ------------------------------------------------------------
- * الكود ده بيتحط في محرر Apps Script بتاع الشيت، وبينشر كـ Web App.
+ * الكود ده بيتحط في مشروع Apps Script مستقل (script.google.com) وبينشر كـ Web App.
+ * الشيت بتاعه بيعمله بنفسه أول مرة — مش محتاج تعمل شيت ولا تفتح تطبيق Sheets.
  * بيبني كل التابات اللي محتاجها بنفسه أول مرة — مش محتاج تعمل تاب بيدك.
  *
  * قواعد الأمان:
@@ -35,7 +36,22 @@ function doGet() {
 
 /* ------------------------------------------------------------------ helpers */
 
-function book_() { return SpreadsheetApp.getActiveSpreadsheet(); }
+/* الشيت بيتعمل من السكربت نفسه أول مرة، وبنحفظ رقمه في خصائص السكربت.
+   يعني مش محتاج تعمل شيت بيدك ولا تحتاج تطبيق Sheets على الموبايل. */
+function book_() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('SHEET_ID');
+  if (!id) {
+    var ss = SpreadsheetApp.create('خزنة منصة العمدة');
+    props.setProperty('SHEET_ID', ss.getId());
+    return ss;
+  }
+  return SpreadsheetApp.openById(id);
+}
+
+function sheetUrl() {
+  try { return book_().getUrl(); } catch (e) { return ''; }
+}
 
 function sheet_(name, header) {
   var b = book_();
@@ -151,7 +167,7 @@ function handle_(req) {
 }
 
 function hello_() {
-  return { ok: true, schema: SCHEMA, hasVault: devices_().length > 0, rev: Number(metaGet_('rev', 0)) };
+  return { ok: true, schema: SCHEMA, hasVault: devices_().length > 0, rev: Number(metaGet_('rev', 0)), store: sheetUrl() };
 }
 
 function enroll_(req) {
