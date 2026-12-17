@@ -859,9 +859,11 @@ window.addEventListener("load",function(){
           return sha(S.json).then(function (h) { if (String(L.h || '') !== h) rejects.push({ sid: sid, t: S.t }); });
         }).filter(Boolean);
         return Promise.all(jobs).then(function () {
+          var want = {};
+          (req.want || []).forEach(function (s) { want[String(s)] = 1; });
           Object.keys(d.students).forEach(function (sid) {
             var S = d.students[sid];
-            if (S.rev > since) pulls.push({ sid: sid, json: S.json, t: S.t, del: S.del || '' });
+            if (S.rev > since || want[sid]) pulls.push({ sid: sid, json: S.json, t: S.t, del: S.del || '' });
           });
           return { ok: true, rev: d.rev, need: need, rejects: rejects, pull: pulls, serverCount: Object.keys(d.students).length };
         });
@@ -1074,12 +1076,13 @@ window.addEventListener("load",function(){
         if (!res || !res.ok) throw new Error((res && res.error) || 'sync-failed');
         var serverRows = {};
         (res.pull || []).forEach(function (r) { serverRows[r.sid] = r; });
+        var rejectedSids = (res.rejects || []).map(function (r) { return r.sid; });
 
         /* اللي السيرفر محتاجه مننا */
         var need = {};
         (res.need || []).forEach(function (sid) { need[sid] = true; });
 
-        /* تعارض بنفس التوقيت: نحتفظ بنسختنا كنسخة متعارضة */
+        /* تعارض بنفس التوقيت: نحتفظ بنسختنا كنسخة متعارضة، ونجيب نسخة السيرفر */
         var conflicts = lsGet(CONF_KEY, []);
         (res.rejects || []).forEach(function (r) {
           var local = byId[r.sid];
@@ -1089,6 +1092,7 @@ window.addEventListener("load",function(){
           need[r.sid] = false;
         });
 
+        function merge() {
         /* دمج اللي جاي من السيرفر */
         var merged = rows.slice();
         var index = {};
@@ -1143,6 +1147,12 @@ window.addEventListener("load",function(){
             if (ok) out.reload = true;
             return out;
           });
+        });
+        }
+        if (!rejectedSids.length) return merge();
+        return authed({ action: 'sync', since: c.since || 0, local: [], want: rejectedSids }).then(function (r2) {
+          ((r2 && r2.pull) || []).forEach(function (r) { serverRows[r.sid] = r; });
+          return merge();
         });
       });
     }).then(function (out) { busy = false; return out; }, function (err) { busy = false; throw err; });
