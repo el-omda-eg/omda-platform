@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-17T03-00Z";
+var BUILD="2026-12-17T08-30Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-17T03-00Z";
+  var BUILD="2026-12-17T08-30Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -756,6 +756,533 @@ window.addEventListener("load",function(){
   document.addEventListener("visibilitychange",function(){if(!document.hidden)check()});
   setInterval(check,300000);
 })();
+</script>
+<script>
+/* منصة العمدة — مزامنة الأجهزة
+   المفتاح بيتولد على الجهاز ده وبيفضل عليه، والسيرفر بيخزن بصمته بس.
+   الشغل كله على بيانات الطلبة المحفوظة على الجهاز: بنقرا، بنقارن، بنرفع اللي ناقص،
+   بننزّل اللي اتغير، وبعدها بنعيد تحميل الصفحة عشان التطبيق يشوف الجديد. */
+(function () {
+  'use strict';
+
+  var CFG_KEY = 'omda-sync.v1';
+  var TS_KEY = 'omda-sync-ts.v1';
+  var CONF_KEY = 'omda-sync-conflicts.v1';
+  var CHUNK = ['sc-students.v4.0', 'sc-students.v4.1', 'sc-students.v4.2', 'sc-students.v4.3'];
+  var MAX_CHUNK = 200000;
+  var busy = false;
+
+  /* ---------------------------------------------------------------- helpers */
+  function lsGet(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+
+  function b64(buf) {
+    var x = new Uint8Array(buf), s = '';
+    for (var i = 0; i < x.length; i++) s += String.fromCharCode(x[i]);
+    return btoa(s);
+  }
+  function unb64(str) {
+    var s = atob(str), x = new Uint8Array(s.length);
+    for (var i = 0; i < s.length; i++) x[i] = s.charCodeAt(i);
+    return x;
+  }
+  var canZip = typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined';
+
+  function pack(text) {
+    if (!canZip) return Promise.resolve('j:' + text);
+    try {
+      var blob = new Blob([new TextEncoder().encode(text)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+      return new Response(blob).arrayBuffer().then(function (ab) { return 'z:' + b64(ab); });
+    } catch (e) { return Promise.resolve('j:' + text); }
+  }
+  function unpack(str) {
+    if (!str) return Promise.resolve('');
+    if (str.slice(0, 2) === 'j:') return Promise.resolve(str.slice(2));
+    if (str.slice(0, 2) !== 'z:') return Promise.resolve(str);
+    if (!canZip) return Promise.reject(new Error('no-zip'));
+    try {
+      var blob = new Blob([unb64(str.slice(2))]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return new Response(blob).text();
+    } catch (e) { return Promise.reject(e); }
+  }
+
+  function sha256(text) {
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)).then(function (d) {
+      var x = new Uint8Array(d), out = '';
+      for (var i = 0; i < x.length; i++) out += ('0' + x[i].toString(16)).slice(-2);
+      return out;
+    });
+  }
+
+  function newKey() {
+    var k = new Uint8Array(32);
+    crypto.getRandomValues(k);
+    return b64(k).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function newSid() {
+    return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  /* ------------------------------------------------------------ local rows */
+  function readRows() {
+    var jobs = CHUNK.map(function (k) {
+      var raw = localStorage.getItem(k);
+      if (!raw) return Promise.resolve([]);
+      var val;
+      try { val = JSON.parse(raw); } catch (e) { val = raw; }
+      return unpack(String(val || '')).then(function (txt) {
+        if (!txt) return [];
+        try { var arr = JSON.parse(txt); return Array.isArray(arr) ? arr : []; } catch (e) { return []; }
+      }).catch(function () { return []; });
+    });
+    return Promise.all(jobs).then(function (parts) {
+      var out = [];
+      parts.forEach(function (p) { out = out.concat(p); });
+      return out;
+    });
+  }
+
+  function packChunks(rows) {
+    var out = [], i = 0;
+    function step() {
+      if (i >= rows.length) {
+        while (out.length < CHUNK.length) out.push('');
+        return Promise.resolve(out);
+      }
+      if (out.length >= CHUNK.length) return Promise.resolve(null);
+      var left = rows.length - i;
+      var slots = CHUNK.length - out.length;
+      var take = Math.ceil(left / slots);
+      function tryTake(n) {
+        return pack(JSON.stringify(rows.slice(i, i + n))).then(function (enc) {
+          if (enc.length > MAX_CHUNK && n > 1) return tryTake(Math.ceil(n / 2));
+          if (enc.length > MAX_CHUNK) return null;
+          out.push(enc); i += n; return step();
+        });
+      }
+      return tryTake(take);
+    }
+    return step();
+  }
+
+  function writeRows(rows) {
+    return packChunks(rows).then(function (chunks) {
+      if (!chunks) return false;
+      for (var i = 0; i < CHUNK.length; i++) {
+        try { localStorage.setItem(CHUNK[i], JSON.stringify(chunks[i] || '')); } catch (e) { return false; }
+      }
+      return true;
+    });
+  }
+
+  /* -------------------------------------------------------------- transport */
+  function cfg() { return lsGet(CFG_KEY, null); }
+  function saveCfg(c) { lsSet(CFG_KEY, c); }
+
+  function post(body, url) {
+    var target = url || (cfg() && cfg().url);
+    if (!target) return Promise.reject(new Error('no-url'));
+    return fetch(target, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body),
+      redirect: 'follow'
+    }).then(function (r) { return r.json(); });
+  }
+
+  function authed(body) {
+    var c = cfg();
+    if (!c || !c.deviceId || !c.key) return Promise.reject(new Error('not-paired'));
+    body.device = c.deviceId;
+    body.key = c.key;
+    return post(body);
+  }
+
+  /* ------------------------------------------------------------------- sync */
+  function syncOnce() {
+    var c = cfg();
+    if (!c || !c.deviceId || !c.key || !c.url) return Promise.resolve({ skipped: 'not-configured' });
+    if (busy) return Promise.resolve({ skipped: 'busy' });
+    busy = true;
+    var ts = lsGet(TS_KEY, {});
+    var now = Date.now();
+    var rows, manifest = [], byId = {};
+
+    return readRows().then(function (list) {
+      rows = list;
+      var changed = false;
+      rows.forEach(function (row) {
+        if (!Array.isArray(row)) return;
+        if (!row[22]) { row[22] = newSid(); changed = true; }
+        byId[row[22]] = row;
+      });
+      var jobs = rows.map(function (row) {
+        var sid = row[22];
+        var json = JSON.stringify(row);
+        return sha256(json).then(function (h) {
+          if (ts[sid] !== h) { ts[sid] = h; /* تغير محلي */ }
+          manifest.push({ sid: sid, h: h, t: ts[sid + ':t'] || 0 });
+        });
+      });
+      return Promise.all(jobs).then(function () { return changed; });
+    }).then(function (changed) {
+      return authed({ action: 'sync', since: c.since || 0, local: manifest }).then(function (res) {
+        if (!res || !res.ok) throw new Error((res && res.error) || 'sync-failed');
+        var serverRows = {};
+        (res.pull || []).forEach(function (r) { serverRows[r.sid] = r; });
+        var rejectedSids = (res.rejects || []).map(function (r) { return r.sid; });
+
+        /* اللي السيرفر محتاجه مننا */
+        var need = {};
+        (res.need || []).forEach(function (sid) { need[sid] = true; });
+
+        /* تعارض بنفس التوقيت: نحتفظ بنسختنا كنسخة متعارضة، ونجيب نسخة السيرفر */
+        var conflicts = lsGet(CONF_KEY, []);
+        (res.rejects || []).forEach(function (r) {
+          var local = byId[r.sid];
+          if (!local) return;
+          conflicts.unshift({ sid: r.sid, t: r.t, at: new Date().toISOString(), json: JSON.stringify(local) });
+          if (conflicts.length > 40) conflicts.length = 40;
+          need[r.sid] = false;
+        });
+
+        function merge() {
+        /* دمج اللي جاي من السيرفر */
+        var merged = rows.slice();
+        var index = {};
+        merged.forEach(function (row, i) { if (Array.isArray(row) && row[22]) index[row[22]] = i; });
+        var pulled = 0;
+        Object.keys(serverRows).forEach(function (sid) {
+          var s = serverRows[sid];
+          var localT = ts[sid + ':t'] || 0;
+          if (s.t < localT && index[sid] !== undefined) return; /* نسختنا أحدث، هترفع */
+          var row;
+          try { row = JSON.parse(s.json); } catch (e) { return; }
+          if (!Array.isArray(row)) return;
+          row[22] = sid;
+          if (index[sid] === undefined) { merged.push(row); index[sid] = merged.length - 1; }
+          else merged[index[sid]] = row;
+          ts[sid] = s.json ? null : ts[sid];
+          ts[sid + ':t'] = s.t;
+          pulled++;
+        });
+
+        var pushRows = [];
+        Object.keys(need).forEach(function (sid) {
+          if (!need[sid]) return;
+          var row = byId[sid];
+          if (!row) return;
+          var t = Math.max(now, (ts[sid + ':t'] || 0) + 1);
+          pushRows.push({ sid: sid, json: JSON.stringify(row), t: t });
+        });
+
+        var out = { pulled: pulled, pushed: 0, conflicts: (res.rejects || []).length, changed: changed || pulled > 0 };
+        var chain = Promise.resolve({ rev: res.rev });
+        if (pushRows.length) {
+          chain = authed({ action: 'push', rows: pushRows }).then(function (pr) {
+            if (pr && pr.ok) {
+              out.pushed = pr.applied || 0;
+              pushRows.forEach(function (r) { ts[r.sid + ':t'] = r.t; });
+            }
+            return { rev: (pr && pr.rev) || res.rev };
+          });
+        }
+        return chain.then(function (after) {
+          lsSet(TS_KEY, ts);
+          lsSet(CONF_KEY, conflicts);
+          var next = cfg();
+          next.since = after.rev || res.rev || 0;
+          next.lastSync = new Date().toISOString();
+          next.serverCount = res.serverCount || 0;
+          saveCfg(next);
+          if (!out.changed) return out;
+          return writeRows(merged).then(function (ok) {
+            out.written = ok;
+            if (ok) out.reload = true;
+            return out;
+          });
+        });
+        }
+        if (!rejectedSids.length) return merge();
+        return authed({ action: 'sync', since: c.since || 0, local: [], want: rejectedSids }).then(function (r2) {
+          ((r2 && r2.pull) || []).forEach(function (r) { serverRows[r.sid] = r; });
+          return merge();
+        });
+      });
+    }).then(function (out) { busy = false; return out; }, function (err) { busy = false; throw err; });
+  }
+
+  /* ---------------------------------------------------------------- pairing */
+  function testUrl(url) {
+    return post({ action: 'hello' }, url).then(function (r) {
+      if (!r || !r.ok) throw new Error((r && r.error) || 'bad');
+      return r;
+    });
+  }
+
+  function createVault(url, label) {
+    var key = newKey();
+    return sha256(key).then(function (verifier) {
+      return post({ action: 'enroll', bootstrap: true, label: label || 'جهاز محمد', verifier: verifier }, url);
+    }).then(function (r) {
+      if (!r || !r.ok) throw new Error((r && r.error) || 'enroll-failed');
+      saveCfg({ url: url, deviceId: r.deviceId, key: key, label: label || 'جهاز محمد', since: 0, lastSync: '' });
+      return r;
+    });
+  }
+
+  function joinVault(url, code, label) {
+    var key = newKey();
+    return sha256(key).then(function (verifier) {
+      return post({ action: 'enroll', invite: code, label: label || 'جهاز مساعد', verifier: verifier }, url);
+    }).then(function (r) {
+      if (!r || !r.ok) throw new Error((r && r.error) || 'enroll-failed');
+      saveCfg({ url: url, deviceId: r.deviceId, key: key, label: label || 'جهاز مساعد', since: 0, lastSync: '' });
+      return r;
+    });
+  }
+
+  function makeInvite() { return authed({ action: 'invite' }); }
+  function listDevices() { return authed({ action: 'devices' }); }
+  function revokeDevice(id) { return authed({ action: 'revoke', id: id }); }
+  function forgetDevice() { try { localStorage.removeItem(CFG_KEY); localStorage.removeItem(TS_KEY); } catch (e) {} }
+
+  /* --------------------------------------------------------------------- UI */
+  var root = null, step = 'home';
+
+  function el(tag, attrs, kids) {
+    var n = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (k === 'text') n.textContent = attrs[k];
+      else if (k === 'html') n.innerHTML = attrs[k];
+      else if (k === 'style') n.setAttribute('style', attrs[k]);
+      else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), attrs[k]);
+      else n.setAttribute(k, attrs[k]);
+    }
+    (kids || []).forEach(function (c) { if (c) n.appendChild(c); });
+    return n;
+  }
+
+  var CSS = 'position:fixed;inset:0;z-index:2147483000;background:#061a1d;color:#eaf7f4;' +
+    'font-family:inherit;direction:rtl;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px';
+  var BTN = 'min-height:48px;border-radius:14px;border:1px solid #2dd4bf;background:rgba(45,212,191,.12);' +
+    'color:#5eead4;font:inherit;font-weight:700;padding:0 16px;cursor:pointer';
+  var BTN2 = BTN + ';background:#14b8a6;color:#04211f';
+  var INP = 'min-height:48px;border-radius:12px;border:1px solid #1f5f59;background:#0b2f2d;color:#eaf7f4;' +
+    'font:inherit;padding:0 12px;direction:ltr;text-align:left';
+  var P = 'margin:0;line-height:1.7;font-size:15px;color:#cfe9e4';
+  var H = 'margin:0;font-size:18px;font-weight:800';
+
+  function close() { if (root && root.parentNode) root.parentNode.removeChild(root); root = null; }
+
+  function open() {
+    close();
+    root = el('div', { style: CSS, dir: 'rtl' });
+    document.body.appendChild(root);
+    render();
+  }
+
+  function note(txt) { return el('p', { style: P, text: txt }); }
+  function head(txt, back) {
+    var row = el('div', { style: 'display:flex;align-items:center;gap:8px' }, [
+      el('button', { style: BTN + ';flex:none', text: '✕', onclick: close }),
+      el('h2', { style: H + ';flex:1', text: txt })
+    ]);
+    if (back) row.insertBefore(el('button', { style: BTN + ';flex:none', text: '‹', onclick: back }), row.firstChild);
+    return row;
+  }
+  function msg(txt, ok) {
+    return el('p', { style: P + ';color:' + (ok ? '#5eead4' : '#fca5a5'), text: txt });
+  }
+
+  function render() {
+    if (!root) return;
+    root.innerHTML = '';
+    var c = cfg();
+    if (!c || !c.url) return renderSetup();
+    if (!c.deviceId) return renderSetup();
+    return renderHome(c);
+  }
+
+  function renderSetup() {
+    root.appendChild(head('مزامنة الأجهزة'));
+    var c = cfg() || {};
+    root.appendChild(note('الخطوة ١ من ٣: الرابط'));
+    root.appendChild(note('افتح الشيت بتاعك، وشغّل سكربت المزامنة مرة واحدة، وخد لينك الـ Web App اللي هيطلعلك. الصق اللينك هنا.'));
+    var url = el('input', { style: INP, placeholder: 'https://script.google.com/macros/s/.../exec', value: c.url || '' });
+    root.appendChild(url);
+    var out = el('div');
+    root.appendChild(out);
+    root.appendChild(el('button', {
+      style: BTN2, text: 'اتأكد من الرابط',
+      onclick: function () {
+        out.innerHTML = '';
+        out.appendChild(note('بجرّب…'));
+        testUrl(url.value.trim()).then(function (r) {
+          out.innerHTML = '';
+          var next = cfg() || {};
+          next.url = url.value.trim();
+          saveCfg(next);
+          out.appendChild(msg(r.hasVault ? 'الرابط شغال، والخزنة موجودة. كمّل للخطوة ٢.' : 'الرابط شغال، ودي أول مرة. كمّل للخطوة ٢.', true));
+          setTimeout(render, 900);
+        }).catch(function (e) {
+          out.innerHTML = '';
+          out.appendChild(msg('الرابط مش شغال (' + e.message + '). اتأكد إنك نشرت السكربت كـ Web App وسمحت بالدخول.', false));
+        });
+      }
+    }));
+    if (c.url) {
+      root.appendChild(note('الخطوة ٢ من ٣: الخزنة'));
+      root.appendChild(note('لو ده أول جهاز: اضغط «إنشاء الخزنة». لو جهاز تاني: هات كود الدخول من جهاز محمد واكتبه هنا.'));
+      var code = el('input', { style: INP + ';text-align:center;letter-spacing:4px', placeholder: 'كود الدخول (٦ حروف)' });
+      root.appendChild(code);
+      var out2 = el('div');
+      root.appendChild(out2);
+      root.appendChild(el('button', {
+        style: BTN2, text: 'إنشاء الخزنة على الجهاز ده',
+        onclick: function () {
+          out2.innerHTML = ''; out2.appendChild(note('بجهز المفتاح على الجهاز…'));
+          createVault(c.url, 'جهاز محمد').then(function () {
+            out2.innerHTML = ''; out2.appendChild(msg('اتعملت الخزنة والمفتاح محفوظ على الجهاز ده بس.', true));
+            setTimeout(function () { render(); }, 800);
+          }).catch(function (e) { out2.innerHTML = ''; out2.appendChild(msg('مقدرتش أنشئ الخزنة (' + e.message + ').', false)); });
+        }
+      }));
+      root.appendChild(el('button', {
+        style: BTN, text: 'دخول بكود جهاز موجود',
+        onclick: function () {
+          out2.innerHTML = ''; out2.appendChild(note('بدخل…'));
+          joinVault(c.url, code.value.trim(), 'جهاز مساعد').then(function () {
+            out2.innerHTML = ''; out2.appendChild(msg('الجهاز دخل، ومفتاحه محفوظ عليه هو بس.', true));
+            setTimeout(function () { render(); }, 800);
+          }).catch(function (e) {
+            out2.innerHTML = '';
+            var m = { invite_required: 'الكود مطلوب.', invite_invalid: 'الكود مش صح أو مستعمل.', invite_expired: 'الكود قديم، هات كود جديد.' };
+            out2.appendChild(msg(m[e.message] || ('مقدرتش أدخل (' + e.message + ').'), false));
+          });
+        }
+      }));
+    }
+  }
+
+  function renderHome(c) {
+    root.appendChild(head('مزامنة الأجهزة'));
+    root.appendChild(note('الجهاز: ' + (c.label || '—')));
+    root.appendChild(note(c.lastSync ? ('آخر مزامنة: ' + new Date(c.lastSync).toLocaleString('ar-EG')) : 'لسه ما اتعملتش مزامنة.'));
+    root.appendChild(note('الطلبة على السيرفر: ' + (c.serverCount || 0)));
+    var out = el('div');
+    root.appendChild(out);
+    var conf = lsGet(CONF_KEY, []);
+    if (conf.length) root.appendChild(note('نسخ متعارضة محفوظة: ' + conf.length + ' (اتحفظت عندك وملحقتش ترفع).'));
+
+    root.appendChild(el('button', {
+      style: BTN2, text: 'زامن الآن',
+      onclick: function () {
+        out.innerHTML = ''; out.appendChild(note('بزامن…'));
+        syncOnce().then(function (r) {
+          out.innerHTML = '';
+          if (r && r.skipped) { out.appendChild(note('مش متظبط بعد.')); return; }
+          out.appendChild(msg('تم. رفعت ' + (r.pushed || 0) + ' ونزّلت ' + (r.pulled || 0) + '.', true));
+          if (r.reload) setTimeout(function () { location.reload(); }, 600);
+          else setTimeout(render, 800);
+        }).catch(function (e) {
+          out.innerHTML = '';
+          out.appendChild(msg(e.message === 'unauthorized' ? 'الجهاز ده ملغي أو مفتاحه مش مطابق. لازم تدخل من جديد.' : ('مقدرتش أزامن (' + e.message + '). البيانات محفوظة على الجهاز زي ما هي.'), false));
+        });
+      }
+    }));
+
+    root.appendChild(el('button', {
+      style: BTN, text: 'دعوة جهاز جديد',
+      onclick: function () {
+        out.innerHTML = ''; out.appendChild(note('بجيب كود…'));
+        makeInvite().then(function (r) {
+          out.innerHTML = '';
+          if (!r.ok) { out.appendChild(msg('الكود بيتعمل من جهاز محمد الأساسي بس.', false)); return; }
+          out.appendChild(note('كود الدخول:'));
+          out.appendChild(el('div', { style: 'font-size:34px;font-weight:800;letter-spacing:8px;text-align:center;color:#5eead4', text: r.code }));
+          out.appendChild(note('الكود صالح ' + (r.minutes || 30) + ' دقيقة ولمرة واحدة. اكتبه على الجهاز الجديد في شاشة «دخول بكود جهاز موجود». متبعتوش في شات.'));
+        }).catch(function (e) { out.innerHTML = ''; out.appendChild(msg('مقدرتش أجيب كود (' + e.message + ').', false)); });
+      }
+    }));
+
+    root.appendChild(el('button', {
+      style: BTN, text: 'الأجهزة',
+      onclick: function () {
+        out.innerHTML = ''; out.appendChild(note('بجيب الأجهزة…'));
+        listDevices().then(function (r) {
+          out.innerHTML = '';
+          if (!r.ok) { out.appendChild(msg('قايمة الأجهزة بتظهر على جهاز محمد الأساسي.', false)); return; }
+          (r.devices || []).forEach(function (d) {
+            var row = el('div', { style: 'display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #123' }, [
+              el('div', { style: 'flex:1' }, [
+                el('div', { style: 'font-weight:700', text: d.label || d.id }),
+                el('div', { style: 'font-size:12px;color:#8fb8b2', text: (d.revoked ? 'ملغي' : (d.me ? 'الجهاز ده' : 'شغال')) })
+              ])
+            ]);
+            if (!d.revoked && !d.me) {
+              row.appendChild(el('button', {
+                style: BTN + ';border-color:#fca5a5;color:#fca5a5', text: 'إلغاء',
+                onclick: function () {
+                  revokeDevice(d.id).then(function (x) {
+                    out.innerHTML = '';
+                    out.appendChild(msg(x.ok ? 'اتلغى. الجهاز ده مابقاش يقدر يزامن، وباقي الأجهزة زي ما هي.' : 'مقدرتش ألغي.', !!x.ok));
+                  });
+                }
+              }));
+            }
+            out.appendChild(row);
+          });
+        }).catch(function (e) { out.innerHTML = ''; out.appendChild(msg('مقدرتش أجيب الأجهزة (' + e.message + ').', false)); });
+      }
+    }));
+
+    root.appendChild(el('button', {
+      style: BTN + ';border-color:#64748b;color:#94a3b8', text: 'فصل الجهاز ده',
+      onclick: function () {
+        if (!confirm('هيتمسح مفتاح المزامنة من الجهاز ده. بيانات الطلبة هتفضل زي ما هي. تكمل؟')) return;
+        forgetDevice(); render();
+      }
+    }));
+  }
+
+  /* ------------------------------------------------------------------ start */
+  function fab() {
+    if (document.getElementById('omda-sync-fab')) return;
+    var b = el('button', {
+      id: 'omda-sync-fab', style: 'position:fixed;left:10px;bottom:74px;z-index:2147482000;width:44px;height:44px;' +
+        'border-radius:50%;border:1px solid #2dd4bf;background:rgba(6,26,29,.92);color:#5eead4;font-size:19px;cursor:pointer',
+      text: '☁', title: 'مزامنة الأجهزة', onclick: open
+    });
+    document.body.appendChild(b);
+  }
+
+  function autoRun() {
+    var c = cfg();
+    if (!c || !c.deviceId || !navigator.onLine) return;
+    syncOnce().then(function (r) {
+      if (r && r.reload) location.reload();
+    }).catch(function () {});
+  }
+
+  window.OmdaSync = {
+    syncNow: syncOnce, cfg: cfg, createVault: createVault, joinVault: joinVault,
+    makeInvite: makeInvite, listDevices: listDevices, revokeDevice: revokeDevice,
+    open: open, readRows: readRows, writeRows: writeRows
+  };
+
+  function boot() {
+    fab();
+    setTimeout(autoRun, 9000);
+    setInterval(autoRun, 60000);
+    window.addEventListener('online', function () { setTimeout(autoRun, 1500); });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(autoRun, 1500); });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
+
 </script>
 </body>
 </html>
