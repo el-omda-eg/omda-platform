@@ -48,7 +48,11 @@ self.addEventListener('fetch', function (e) {
   /* نسيب نسخة البناء تعدي على طول: متتخزنش ومتتقريش من الكاش */
   if (url.pathname.slice(-12) === 'version.json') return;
 
-  if (req.mode === 'navigate') {
+  var appPath = '/';
+  try { appPath = new URL(self.registration.scope).pathname; } catch (e9) {}
+  var isApp = (url.pathname === appPath || url.pathname === appPath + 'index.html');
+
+  if (req.mode === 'navigate' && isApp) {
     /* لو الصفحة طلبت بناء معين في اللينك (?b=) نجيبه هو، مش بناء الـsw نفسه،
        عشان التحديث الذاتي يقدر يطلع من نسخة قديمة */
     var want = BUILD;
