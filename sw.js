@@ -49,11 +49,13 @@ self.addEventListener('fetch', function (e) {
   if (url.pathname.slice(-12) === 'version.json') return;
 
   if (req.mode === 'navigate') {
+    /* لو الصفحة طلبت بناء معين في اللينك (?b=) نجيبه هو، مش بناء الـsw نفسه،
+       عشان التحديث الذاتي يقدر يطلع من نسخة قديمة */
+    var want = BUILD;
+    try { var qb = url.searchParams.get('b'); if (qb) want = qb; } catch (e0) {}
     e.respondWith((async function () {
-      /* بنطلب الصفحة بلينك فيه رقم البناء، فالكاش بتاع المتصفح أو السيرفر
-         مايقدرش يرد بنسخة قديمة */
       try {
-        var fresh = await fetch(abs('./index.html?b=' + encodeURIComponent(BUILD)), { cache: 'no-store' });
+        var fresh = await fetch(abs('./index.html?b=' + encodeURIComponent(want)), { cache: 'no-store' });
         if (fresh && fresh.ok) {
           var c = await caches.open(CACHE);
           try { await c.put(abs('./index.html'), fresh.clone()); } catch (e1) {}
