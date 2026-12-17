@@ -422,7 +422,7 @@ var code=String(e.roll||e.code||"student").replace(/[^0-9A-Za-z_-]/g,"")||"stude
 var fname="qr-"+code+".png";
 var f=new File([blob],fname,{type:"image/png"});
 var nm=String(e.name||"").trim(),cd=String(e.roll||e.code||"").trim();
-var txt=_r(e.phone)?("\u0643\u0627\u0631\u062A QR \u0644\u0644\u0637\u0627\u0644\u0628: "+(nm||"\u0628\u062F\u0648\u0646 \u0627\u0633\u0645")+(cd?("\u2014 \u0643\u0648\u062F "+cd):"")):"";
+var txt=_r(e.phone)?("\u0643\u0627\u0631\u062A QR \u0644\u0644\u0637\u0627\u0644\u0628: "+(nm||"\u0628\u062F\u0648\u0646 \u0627\u0633\u0645")+(cd?(" \u2014 \u0643\u0648\u062F "+cd):"")):"";
 var nv=navigator;
 if(nv&&typeof nv.share=="function"&&typeof nv.canShare=="function"){
 var ok=false;try{ok=nv.canShare({files:[f]})}catch(e2){ok=false}
