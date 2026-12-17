@@ -1,7 +1,10 @@
 /* منصة العمدة - service worker
-   الشبكة الأول دايمًا للصفحة نفسها، والكاش بس بديل لما النت يقطع.
+   اسم الكاش بيتولد من رقم البناء اللي في لينك الـsw نفسه، فمستحيل يفضل قديم.
+   الشبكة الأول دايمًا للصفحة، والكاش بديل لما النت يقطع.
    أي طلب على سيرفر تاني (زي جوجل شيت) بيعدي زي ما هو من غير أي تدخل. */
-var CACHE = 'omda-pwa-v2';
+var BUILD = 'dev';
+try { BUILD = new URL(self.location.href).searchParams.get('v') || 'dev'; } catch (e) {}
+var CACHE = 'omda-pwa-' + BUILD;
 var CORE = [
   './',
   './index.html',
@@ -42,20 +45,24 @@ self.addEventListener('fetch', function (e) {
   var url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
+  /* نسيب نسخة البناء تعدي على طول: متتخزنش ومتتقريش من الكاش */
+  if (url.pathname.slice(-12) === 'version.json') return;
+
   if (req.mode === 'navigate') {
     e.respondWith((async function () {
+      /* بنطلب الصفحة بلينك فيه رقم البناء، فالكاش بتاع المتصفح أو السيرفر
+         مايقدرش يرد بنسخة قديمة */
       try {
-        var fresh = await fetch(req, { cache: 'no-store' });
+        var fresh = await fetch(abs('./index.html?b=' + encodeURIComponent(BUILD)), { cache: 'no-store' });
         if (fresh && fresh.ok) {
           var c = await caches.open(CACHE);
-          c.put(abs('./index.html'), fresh.clone());
+          try { await c.put(abs('./index.html'), fresh.clone()); } catch (e1) {}
+          return fresh;
         }
-        return fresh;
-      } catch (err) {
-        var c2 = await caches.open(CACHE);
-        var hit = (await c2.match(abs('./index.html'))) || (await c2.match(abs('./')));
-        return hit || new Response('', { status: 503, statusText: 'offline' });
-      }
+      } catch (err) {}
+      var c2 = await caches.open(CACHE);
+      var hit = (await c2.match(abs('./index.html'))) || (await c2.match(abs('./')));
+      return hit || new Response('', { status: 503, statusText: 'offline' });
     })());
     return;
   }
@@ -65,7 +72,7 @@ self.addEventListener('fetch', function (e) {
       var fresh = await fetch(req);
       if (fresh && fresh.ok) {
         var c = await caches.open(CACHE);
-        c.put(req, fresh.clone());
+        try { await c.put(req, fresh.clone()); } catch (e1) {}
       }
       return fresh;
     } catch (err) {
