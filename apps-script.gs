@@ -212,6 +212,7 @@ function invite_(req) {
 function devicesAction_(req) {
   var me = auth_(req);
   if (!me) return { ok: false, error: 'unauthorized' };
+  if (!me.isAdmin) return { ok: false, error: 'not_admin' };
   var r = devices_();
   var out = [];
   for (var i = 0; i < r.length; i++) {
@@ -260,7 +261,25 @@ function sync_(req) {
       pull.push({ sid: sid2, json: server[sid2].json, t: server[sid2].t, del: server[sid2].del || '' });
     }
   }
-  return { ok: true, rev: rev, need: need, rejects: rejects, pull: pull, serverCount: Object.keys(server).length };
+  /* العدد اللي بيتعرض = طلبة حقيقيين: من غير المحذوفين ومن غير الصفوف المكررة */
+  var seenFp = {}, live = 0;
+  for (var k2 in server) {
+    if (!server.hasOwnProperty(k2)) continue;
+    if (server[k2].del) continue;
+    var f2 = fpOf_(server[k2].json) || server[k2].json;
+    if (seenFp[f2]) continue;
+    seenFp[f2] = 1;
+    live++;
+  }
+  return { ok: true, rev: rev, need: need, rejects: rejects, pull: pull, serverCount: live, serverRows: Object.keys(server).length };
+}
+
+/* بصمة الطالب من بياناته، عشان نعرف إن الصفين لنفس الشخص حتى لو المعرف اتغير */
+function fpOf_(json) {
+  try {
+    var a = JSON.parse(json);
+    return JSON.stringify([a[1], a[2], a[15], a[9], a[4], a[3], a[14], a[5]]);
+  } catch (e) { return ''; }
 }
 
 function push_(req) {
@@ -276,6 +295,15 @@ function push_(req) {
     if (!sid) continue;
     var t = Number(r.t || 0);
     var S = server[sid];
+    if (!S) {
+      /* نفس الطالب ممكن يوصل بمعرف جديد (التطبيق بيعمل sid بنفسه).
+         لو المحتوى مطابق لصف موجود، بنحدّث صفه بدل ما نضيف صف تاني. */
+      var want = fpOf_(String(r.json || ''));
+      for (var k in server) {
+        if (!server.hasOwnProperty(k)) continue;
+        if (want && fpOf_(server[k].json) === want) { S = server[k]; break; }
+      }
+    }
     if (S && S.t > t) { rejects.push({ sid: sid, t: S.t }); continue; }
     var rev = nextRev_();
     if (S) sh.getRange(S.row, 1, 1, 6).setValues([[sid, String(r.json || ''), t, rev, me.deviceId, String(r.del || '')]]);
