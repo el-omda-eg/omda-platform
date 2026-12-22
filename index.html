@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T17-05Z";
+var BUILD="2026-12-22T17-08Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T17-05Z";
+  var BUILD="2026-12-22T17-08Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -3759,7 +3759,7 @@ window.addEventListener("load",function(){
     return el('div', { style: 'display:flex;align-items:center;gap:8px' }, [
       el('button', { style: BTN + ';flex:none', text: '✕', onclick: close }),
       el('h2', { style: H + ';flex:1', text: 'أوامر صوتية' }),
-      el('span', { style: SM + ';flex:none;font-size:11px', text: 'نسخة ' + (state.build || '…') })
+      el('span', { style: SM + ';flex:none;font-size:11px;direction:ltr', dir: 'ltr', text: state.build || '…' })
     ]);
   }
   function copyText(txt) {
