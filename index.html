@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T02-55Z";
+var BUILD="2026-12-22T03-05Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T02-55Z";
+  var BUILD="2026-12-22T03-05Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -2144,6 +2144,7 @@ window.addEventListener("load",function(){
     add: ['ضيف', 'اضيف', 'أضيف', 'ضف', 'اضف', 'سجل طالب', 'طالب جديد'],
     grades: ['جاب', 'درجه', 'درجات', 'واجب', 'امتحان', 'رصد'],
     lookup: ['بتاع مين', 'لمين', 'صاحب', 'ده بتاع', 'دي بتاع', 'مين صاحب'],
+    read: ['اقرا بياناته', 'اقرالي', 'اقرا لي', 'اقرا بيانات', 'قولي بياناته', 'عايز اسمع', 'اقرا'],
     grade: ['الاول', 'التاني', 'الثاني', 'التالت', 'الثالث', 'الاعدادي'],
     stop: ['في الواجب', 'الواجب', 'في الامتحان', 'الامتحان', 'في مجموعه', 'مجموعه', 'رقم', 'كود', 'كشف', 'تليفون', 'موبايل', 'رقمه', 'كوده']
   };
@@ -2196,7 +2197,8 @@ window.addEventListener("load",function(){
     else if (/التالت|الثالث/.test(t)) out.grade = '3';
 
     /* النوع */
-    if (has(t, KW.lookup)) out.kind = 'lookup';
+    if (has(t, KW.read) && !has(t, KW.lookup)) out.kind = 'read';
+    else if (has(t, KW.lookup)) out.kind = 'lookup';
     else if (has(t, KW.add) && !has(t, ['جاب'])) out.kind = 'add';
     else if (has(t, KW.grades)) out.kind = 'grades';
     else if (nums.length && has(t, ['واجب', 'امتحان'])) out.kind = 'grades';
@@ -2316,6 +2318,46 @@ window.addEventListener("load",function(){
     return out;
   }
 
+  /* ------------------------------------------------------------ الكلام */
+  var voiceCache = [], voiceReady = false;
+  function loadVoices() {
+    if (!window.speechSynthesis) return [];
+    try { voiceCache = window.speechSynthesis.getVoices() || []; } catch (e) { voiceCache = []; }
+    voiceReady = true;
+    return voiceCache;
+  }
+  function arabicVoices() {
+    var v = voiceCache.length ? voiceCache : loadVoices();
+    return (v || []).filter(function (x) { return /^ar/i.test(String(x.lang || '')); });
+  }
+  function hasArabic() { return arabicVoices().length > 0; }
+  var FEMALE = /female|هدى|هودى|hoda|salma|سلمى|zahra|زهرة|laila|layla|ليلى|aisha|عايشه|maryam|مريم|sana|سناء|nour|نور|amany|اماني/i;
+  var MALE = /male|maged|ماجد|tarik|tarek|طارق|naayf|شادي|shady|hazem|حازم|omar|عمر|ali|علي/i;
+  function pickVoice() {
+    var ar = arabicVoices();
+    if (!ar.length) return null;
+    for (var i = 0; i < ar.length; i++) if (FEMALE.test(String(ar[i].name || ''))) return ar[i];
+    for (var j = 0; j < ar.length; j++) if (!MALE.test(String(ar[j].name || ''))) return ar[j];
+    return ar[0];
+  }
+  function speak(txt) {
+    if (!window.speechSynthesis || !txt) return;
+    try {
+      var u = new SpeechSynthesisUtterance(String(txt));
+      var v = pickVoice();
+      u.lang = v ? v.lang : 'ar-EG';
+      if (v) u.voice = v;
+      u.rate = 1;
+      u.pitch = 1.05;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+  if (window.speechSynthesis) {
+    loadVoices();
+    try { window.speechSynthesis.onvoiceschanged = loadVoices; } catch (e) {}
+  }
+
   /* ================================================================== UI */
   var el = function (tag, attrs, kids) {
     var n = document.createElement(tag);
@@ -2369,6 +2411,7 @@ window.addEventListener("load",function(){
     document.body.appendChild(root);
     state = { step: 'idle', heard: '', cmd: null };
     render();
+    setTimeout(function () { loadVoices(); if (root) render(); }, 600);
     rows().then(function (r) { state.rows = r; state.groups = groupNames(r); if (root && state.step === 'idle') render(); });
   }
 
@@ -2403,6 +2446,22 @@ window.addEventListener("load",function(){
     if (state.err) body.push(msg(state.err, false));
 
     /* كلمة التنبيه */
+    /* صوت الرد */
+    var v = pickVoice();
+    body.push(card([
+      note('صوت الرد', P),
+      note(v ? ('بيتكلم بصوت: ' + v.name + ' (' + v.lang + ')')
+             : (voiceReady ? 'الموبايل ده مفيهوش صوت عربي. نزّل صوت عربي من إعدادات الموبايل ← الكلام / Text-to-speech ← عربي، وبعدها الرد الصوتي هيشتغل. لحد ساعتها الرد هيبان مكتوب بس.'
+                           : 'بجيب أصوات الموبايل…'), SM),
+      el('button', {
+        style: BTN, text: 'اسمع تجربة',
+        onclick: function () {
+          if (!hasArabic()) { state.err = 'مفيش صوت عربي على الموبايل — نزّله من إعدادات الكلام.'; render(); return; }
+          speak('تمام');
+        }
+      })
+    ]));
+
     var wout = el('div');
     var wcard = el('div', { style: 'border:1px solid rgba(148,163,184,.35);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px' }, [
       note('كلمات التنبيه', P),
@@ -2462,6 +2521,16 @@ window.addEventListener("load",function(){
     if (c.grade) rowsOut.push(note('الصف: ' + GRADES[c.grade], P));
     rowsOut.push(note('اللي سمعته: «' + c.raw + '»', SM));
 
+    if (c.kind === 'read') {
+      var rd = readText(c);
+      if (!rd) rowsOut.push(msg('مفيش طالب بالكود ده أقدر أقرا بياناته.', false));
+      else {
+        rowsOut.push(note(rd, P));
+        rowsOut.push(note('قلته بصوت عالي لأنك طلبت.', SM));
+      }
+      return card(rowsOut);
+    }
+
     if (c.kind === 'lookup') {
       var st = findStudent(state.rows || [], c.code, c.group);
       if (!st.length) rowsOut.push(msg('مفيش طالب بالكود ' + (c.code || '—') + (c.group ? (' في ' + c.group) : '') + '.', false));
@@ -2498,7 +2567,25 @@ window.addEventListener("load",function(){
     if (c.kind === 'add') return 'إضافة طالب';
     if (c.kind === 'grades') return 'تسجيل درجات';
     if (c.kind === 'lookup') return 'الكود ده بتاع مين';
+    if (c.kind === 'read') return 'بيانات الطالب';
     return 'مش فاهم الأمر';
+  }
+
+  /* نص بيانات الطالب — بيتقال بس لما يطلب صراحة */
+  function readText(c) {
+    var st = findStudent(state.rows || [], c.code, c.group);
+    if (!st.length) return '';
+    var s0 = st[0];
+    var bits = [];
+    bits.push('الطالب ' + (s0.name || 'بدون اسم'));
+    if (s0.grade) bits.push(GRADES[s0.grade] || String(s0.grade));
+    if (s0.group) bits.push('مجموعة ' + s0.group);
+    if (s0.code) bits.push('كوده ' + s0.code);
+    if (s0.phone) bits.push('تليفونه ' + String(s0.phone).replace(/(\d{3})(\d{4})(\d+)/, '$1 $2 $3'));
+    if (s0.parent) bits.push('تليفون ولي الأمر ' + String(s0.parent).replace(/(\d{3})(\d{4})(\d+)/, '$1 $2 $3'));
+    if (s0.att) bits.push('حضر ' + s0.att + ' حصة');
+    bits.push(s0.pay ? 'مصاريفه مدفوعة' : 'المصاريف لسه');
+    return bits.join('، ') + '.';
   }
 
   function handle(text) {
@@ -2511,7 +2598,7 @@ window.addEventListener("load",function(){
       render();
       return;
     }
-    if ((cmd.kind === 'add' || cmd.kind === 'grades' || cmd.kind === 'lookup') && !cmd.code && !cmd.name) {
+    if ((cmd.kind === 'add' || cmd.kind === 'grades' || cmd.kind === 'lookup' || cmd.kind === 'read') && !cmd.code && !cmd.name) {
       state.cmd = null;
       state.err = 'مفيش كود ولا اسم واضح في الكلام.';
       render();
@@ -2520,6 +2607,9 @@ window.addEventListener("load",function(){
     state.cmd = cmd;
     state.applyMsg = null;
     render();
+    /* الرد الصوتي: «تمام» بس. بيانات الطالب بتتقال لما يطلبها هو بس. */
+    if (cmd.kind === 'lookup') speak('تمام');
+    if (cmd.kind === 'read') { var t = readText(cmd); if (t) speak(t); }
   }
 
   function blockFor(c) {
@@ -2555,6 +2645,7 @@ window.addEventListener("load",function(){
         state.applyMsg = msg((r && r.why) || 'مقدرتش أفتح الشاشة. انسخ والصق بإيدك.', false);
       } else {
         state.applyMsg = msg('اتفتحت الشاشة وفيها البيانات — راجعها ودوس زرار التأكيد بتاعها.', true);
+        speak('تمام');
       }
       render();
     }).catch(function (e) {
