@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T14-25Z";
+var BUILD="2026-12-22T15-12Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T14-25Z";
+  var BUILD="2026-12-22T15-12Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -1804,7 +1804,7 @@ window.addEventListener("load",function(){
     if (state.step === 'gate') return renderGate();
     if (state.step === 'version') return renderVersion();
     if (state.step === 'key') return renderKey();
-    if (state.step === 'review') return renderReview();
+    if (state.step === 'review' || state.step === 'applied' || state.step === 'applying') return renderApplied();
     return renderHome();
   }
 
@@ -2105,26 +2105,59 @@ window.addEventListener("load",function(){
     }
     lastBlock = res.block;
     state.result = res;
-    state.step = 'review';
-    render();
+    state.undone = false;
+    state.applied = null;
+    applyResult(res);
   }
 
-  function renderReview() {
-    var r = state.result || { ok: [], problems: [], warns: [], block: '' };
-    root.appendChild(head('المراجعة', function () { state.step = 'home'; render(); }));
+  function renderApplied() {
+    var r = state.result || { ok: [], problems: [], warns: [] };
+    var a = state.applied;
+    root.appendChild(head('المساعد الذكي', function () { state.step = 'home'; render(); }));
 
-    var where = r.mode === 'students'
-      ? ('الصف: ' + (GRADES[r.grade] || '—') + (r.gradeFromSheet ? ' (من الصورة)' : '') + ' — في شاشة «استيراد طلبة» اختار نفس الصف.')
-      : ('المجموعة: ' + (r.group || '—') + ' — في شاشة «دفعة واحدة» اختار نفس الصف والمجموعة.');
-    root.appendChild(note(where));
-    if (r.mode === 'students' && r.groupFromSheet) root.appendChild(note('المجموعة اللي في الصورة: ' + r.groupFromSheet, SM));
+    if (state.step === 'applying') {
+      root.appendChild(card([note('بسجّل في المنصة…', P)]));
+      return;
+    }
 
-    root.appendChild(card([
-      note('هيتسجل: ' + r.ok.length + ' — مشاكل: ' + r.problems.length + (r.warns.length ? (' — ملاحظات: ' + r.warns.length) : '')),
-      r.ok.length ? note(r.ok.slice(0, 4).map(function (x) { return x.name || x.code; }).join('، ') + (r.ok.length > 4 ? ' …' : ''), SM) : null
-    ]));
+    if (state.undone) {
+      root.appendChild(card([msg('اتلغى — البيانات رجعت زي ما كانت.', true)]));
+    } else if (!a) {
+      root.appendChild(card([note('مفيش حاجة اتسجلت.', P)]));
+    } else if (!a.ok) {
+      root.appendChild(card([
+        msg('مقدرتش أسجّل لوحده: ' + (a.why || 'مشكلة في الشاشة'), false),
+        note('الجدول جاهز تحت — افتح ' + (r.mode === 'students' ? '«استيراد طلبة»' : '«دفعة واحدة»') + ' والصقه.', SM)
+      ]));
+      if (r.ok && r.ok.length) {
+        var ta0 = el('textarea', {
+          readonly: 'readonly', rows: String(Math.min(12, Math.max(4, r.ok.length + 1))),
+          style: INP + ';min-height:110px;font-size:13px;line-height:1.6;direction:rtl;text-align:right;padding:10px;font-family:monospace'
+        });
+        ta0.value = r.block;
+        var out0 = el('div');
+        root.appendChild(card([ta0, el('button', {
+          style: BTN2, text: 'انسخ الجدول',
+          onclick: function () {
+            copyText(r.block).then(function () { out0.innerHTML = ''; out0.appendChild(msg('اتنسخ ✓', true)); })
+              .catch(function () { ta0.select(); out0.innerHTML = ''; out0.appendChild(msg('مقدرتش أنسخ لوحده.', false)); });
+          }
+        }), out0]));
+      }
+    } else {
+      var line = shortLine(r, a);
+      root.appendChild(card([
+        msg(line, true),
+        el('div', { style: 'display:flex;gap:8px;margin-top:8px' }, [
+          el('button', {
+            style: BTN3, text: 'تراجع',
+            onclick: function () { undoApplied(); }
+          })
+        ])
+      ]));
+    }
 
-    if (r.problems.length) {
+    if (r.problems && r.problems.length) {
       var list = el('div', { style: 'display:flex;flex-direction:column;gap:6px' });
       r.problems.forEach(function (p) {
         list.appendChild(el('div', {
@@ -2134,48 +2167,223 @@ window.addEventListener("load",function(){
           el('div', { style: 'font-size:12px;color:#8fb8b2;text-align:right', dir: 'auto', text: String(p.raw || '').slice(0, 60) })
         ]));
       });
-      root.appendChild(card([note('السطور دي مش هتتدخل — صلّحها بإيدك بعد اللصق:', SM), list]));
+      root.appendChild(card([note('مشاكل — السطور دي مش هتتدخل، صلّحها بإيدك:', SM), list]));
     }
-    if (r.warns.length) {
-      root.appendChild(card([note('ملاحظات (هتتدخل زي ما هي):', SM)].concat(r.warns.slice(0, 8).map(function (w) {
+    if (r.warns && r.warns.length) {
+      root.appendChild(card([note('ملاحظات (اتسجلت زي ما هي):', SM)].concat(r.warns.slice(0, 8).map(function (w) {
         return note('• ' + w.why + (w.name ? (' — ' + w.name) : ''), SM);
       }))));
     }
 
-    if (!r.ok.length) {
-      root.appendChild(card([note('مفيش سطور سليمة. صوّر الورقة تاني بإضاءة أحسن وخليها قريبة ومستقيمة.', P)]));
-    } else {
-      var ta = el('textarea', {
-        readonly: 'readonly', rows: String(Math.min(14, Math.max(4, r.ok.length + 1))),
-        style: INP + ';min-height:120px;font-size:13px;line-height:1.6;direction:rtl;text-align:right;padding:10px;font-family:monospace'
-      });
-      ta.value = r.block;
-      var out = el('div');
-      root.appendChild(card([
-        note('الجدول الجاهز للصق:', SM),
-        ta,
-        el('button', {
-          style: BTN2, text: 'انسخ الجدول',
-          onclick: function () {
-            copyText(r.block).then(function () {
-              out.innerHTML = '';
-              out.appendChild(msg('اتنسخ ✓ — افتح ' + (r.mode === 'students' ? '«استيراد طلبة»' : '«دفعة واحدة»') + ' والصقه.', true));
-            }).catch(function () { ta.select(); out.innerHTML = ''; out.appendChild(msg('مقدرتش أنسخ لوحدي. علّم على النص وانسخه بإيدك.', false)); });
-          }
-        }),
-        out
-      ]));
-    }
-
     root.appendChild(el('div', { style: 'display:flex;gap:8px' }, [
       el('button', {
-        style: BTN, text: 'صوّر تاني', onclick: function () { photo = null; state.step = 'home'; state.err = ''; render(); }
+        style: BTN, text: 'صوّر تاني', onclick: function () {
+          photo = null; state.applied = null; state.undone = false; state.step = 'home'; state.err = ''; render();
+        }
       }),
       el('button', {
         style: BTN3, text: 'من الأول', onclick: function () { close(); open(); }
       })
     ]));
   }
+
+
+  function applyResult(res) {
+    if (!res || !res.ok || !res.ok.length) { state.step = 'applied'; render(); return; }
+    state.step = 'applying';
+    state.applied = null;
+    render();
+    var snap = snapshotData();
+    var run = res.mode === 'students'
+      ? applyStudents(res.grade, res.block)
+      : applyGrades(res.grade, res.group, res.block);
+    run.then(function (out) {
+      state.applied = {
+        ok: !!(out && out.ok),
+        why: (out && out.why) || '',
+        flash: (out && out.flash) || '',
+        undo: (out && out.undo) || null,
+        snap: snap,
+        count: res.ok.length
+      };
+      state.step = 'applied';
+      render();
+    }).catch(function (e) {
+      state.applied = { ok: false, why: 'حصلت مشكلة (' + (e && e.message) + ')', count: res.ok.length, snap: snap };
+      state.step = 'applied';
+      render();
+    });
+  }
+
+  function undoApplied() {
+    var a = state.applied || {};
+    if (a.undo) {
+      try { a.undo.click(); } catch (e) {}
+      state.undone = true;
+      state.step = 'applied';
+      render();
+      return;
+    }
+    if (!restoreData(a.snap || {})) {
+      state.applied = { ok: false, why: 'مقدرتش أرجّع. ارجع من نسخة احتياطية لو محتاج.', count: a.count };
+      render();
+      return;
+    }
+    state.undone = true;
+    render();
+    setTimeout(function () { location.reload(); }, 900);
+  }
+
+  function shortLine(r, a) {
+    var n = (a && a.count) || (r.ok ? r.ok.length : 0);
+    var num = arNum(n);
+    if (r.mode === 'students') {
+      return 'اتضاف ' + num + (n === 1 ? ' طالب' : ' طالب') + ' في ' + (GRADES[r.grade] || '—') + '.';
+    }
+    return 'اتسجلت درجات ' + num + (n === 1 ? ' طالب' : ' طالب') + ' في ' + (r.group ? 'مجموعة ' + r.group : (GRADES[r.grade] || '—')) + '.';
+  }
+
+  function arNum(n) {
+    var d = '٠١٢٣٤٥٦٧٨٩';
+    return String(n).replace(/[0-9]/g, function (x) { return d.charAt(Number(x)); });
+  }
+
+
+  /* ------------------------------------------------ التسجيل في المنصة مباشرة */
+  /* بنسجّل النتيجة في شاشات المنصة نفسها بدل ما نسلّمه جدول يلزقه. */
+
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function liveButtons() {
+    return Array.prototype.slice.call(document.querySelectorAll('button')).filter(function (b) {
+      return b.offsetParent !== null;
+    });
+  }
+  function btnHas(t) {
+    var bs = liveButtons();
+    for (var i = 0; i < bs.length; i++) if ((bs[i].innerText || '').trim().indexOf(t) >= 0) return bs[i];
+    return null;
+  }
+  function btnExact(t) {
+    var bs = liveButtons();
+    for (var i = 0; i < bs.length; i++) if ((bs[i].innerText || '').trim() === t) return bs[i];
+    return null;
+  }
+  function btnStarts(t) {
+    var bs = liveButtons(), hit = null;
+    for (var i = 0; i < bs.length; i++) if ((bs[i].innerText || '').trim().indexOf(t) === 0) hit = bs[i];
+    return hit;
+  }
+  function setArea(ta, v) {
+    var d = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+    d.set.call(ta, v);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  /* صورة من بيانات الطلبة على الجهاز — بترجع زي ما كانت لو ضغط «تراجع» */
+  var DATA_KEYS = ['sc-students.', 'sc-last-grade.'];
+  function isDataKey(k) {
+    for (var i = 0; i < DATA_KEYS.length; i++) if (k.indexOf(DATA_KEYS[i]) === 0) return true;
+    return false;
+  }
+  function snapshotData() {
+    var snap = {};
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && isDataKey(k)) snap[k] = localStorage.getItem(k);
+      }
+    } catch (e) {}
+    return snap;
+  }
+  function restoreData(snap) {
+    var now = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && isDataKey(k)) now.push(k);
+      }
+      now.forEach(function (k) { if (!(k in snap)) { try { localStorage.removeItem(k); } catch (e) {} } });
+      Object.keys(snap).forEach(function (k) { try { localStorage.setItem(k, snap[k]); } catch (e) {} });
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /* بيدوس على «تأكيد: …» بتاع المنصة ويرجّع نص اللي حصل */
+  function pressConfirm() {
+    var c = btnStarts('تأكيد');
+    if (!c) return { ok: false, why: 'مفيش زرار تأكيد في الشاشة' };
+    if (c.disabled) return { ok: false, why: 'زرار التأكيد مقفول — يمكن الصف مش متحدد' };
+    c.click();
+    return { ok: true };
+  }
+
+  /* كشف طلبة: استيراد طلبة → الصف → الجدول → تأكيد */
+  function applyStudents(grade, block) {
+    return Promise.resolve().then(async function () {
+      var cancel = btnExact('إلغاء');
+      if (cancel) { cancel.click(); await wait(400); }
+      var tab = btnHas('إضافة طالب');
+      if (!tab) return { ok: false, why: 'مش لاقي «إضافة طالب»' };
+      tab.click(); await wait(550);
+      var imp = btnHas('استيراد طلبة');
+      if (!imp) {
+        var back = btnExact('إلغاء');
+        if (back) { back.click(); await wait(450); imp = btnHas('استيراد طلبة'); }
+      }
+      if (!imp) return { ok: false, why: 'مش لاقي «استيراد طلبة»' };
+      imp.click(); await wait(550);
+      var radios = document.querySelectorAll('input[name="grade-import"]');
+      var idx = Number(grade) - 1;
+      if (!radios[idx]) return { ok: false, why: 'مش لاقي اختيار الصف' };
+      radios[idx].click(); await wait(400);
+      var ta = document.querySelector('textarea[aria-label="جدول الطلبة"]');
+      if (!ta) return { ok: false, why: 'مش لاقي خانة الجدول' };
+      setArea(ta, block); await wait(700);
+      var press = pressConfirm();
+      if (!press.ok) return press;
+      await wait(1500);
+      var flash = document.querySelector('.sc-scan-ok') || document.querySelector('.sc-flash-label');
+      var done = btnExact('تم');
+      if (done) { done.click(); await wait(400); }
+      return { ok: true, flash: flash ? (flash.innerText || '').trim() : '' };
+    });
+  }
+
+  /* درجات: التسجيل السريع → الصف → المجموعة → دفعة واحدة → الجدول → تأكيد */
+  function applyGrades(grade, group, block) {
+    block = String(block || '').split('\n').filter(function (l) {
+      return String(l).indexOf('مجموعة ') !== 0;
+    }).join('\n');
+    return Promise.resolve().then(async function () {
+      var cancel = btnExact('إلغاء');
+      if (cancel) { cancel.click(); await wait(400); }
+      var tab = btnHas('التسجيل السريع');
+      if (!tab) return { ok: false, why: 'مش لاقي «التسجيل السريع»' };
+      tab.click(); await wait(550);
+      var g = btnExact(GRADES[grade] || '');
+      if (g) { g.click(); await wait(450); }
+      var grp = btnExact('مجموعة ' + String(group || '')) || btnExact(String(group || ''));
+      if (grp) { grp.click(); await wait(450); }
+      var bulk = btnExact('دفعة واحدة');
+      if (!bulk) {
+        var back2 = btnExact('إلغاء');
+        if (back2) { back2.click(); await wait(450); bulk = btnExact('دفعة واحدة'); }
+      }
+      if (!bulk) return { ok: false, why: 'مش لاقي «دفعة واحدة»' };
+      bulk.click(); await wait(550);
+      var ta = document.querySelector('textarea[aria-label="درجات دفعة واحدة"]');
+      if (!ta) return { ok: false, why: 'مش لاقي خانة الدرجات' };
+      setArea(ta, block); await wait(700);
+      var press = pressConfirm();
+      if (!press.ok) return press;
+      await wait(1500);
+      var flash = document.querySelector('.sc-flash-label') || document.querySelector('.sc-scan-ok');
+      var undoBtn = document.querySelector('.sc-undo-att');
+      return { ok: true, flash: flash ? (flash.innerText || '').trim() : '', undo: undoBtn || null };
+    });
+  }
+
 
   /* --------------------------------------------------------------- زر عائم */
   function fab() {
