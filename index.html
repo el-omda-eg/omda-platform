@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T03-25Z";
+var BUILD="2026-12-22T03-32Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T03-25Z";
+  var BUILD="2026-12-22T03-32Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -2632,7 +2632,6 @@ window.addEventListener("load",function(){
         state.cmd = null;
         state.pending = false;
         state.applyMsg = msg('اتلغى — مفيش أي حاجة اتسجلت.', true);
-        speak('تمام');
         render();
         return;
       }
@@ -2706,6 +2705,10 @@ window.addEventListener("load",function(){
     if (c.grade) return c.grade;
     var st = findStudent(state.rows || [], c.code, c.group);
     if (st.length && st[0].grade) return String(st[0].grade);
+    if (c.group) {
+      var byGroup = (state.rows || []).filter(function (r) { return String(r.group || '').trim() === String(c.group).trim(); });
+      if (byGroup.length && byGroup[0].grade) return String(byGroup[0].grade);
+    }
     return '1';
   }
 
