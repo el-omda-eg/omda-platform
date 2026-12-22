@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T03-15Z";
+var BUILD="2026-12-22T03-25Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T03-15Z";
+  var BUILD="2026-12-22T03-25Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -2157,6 +2157,10 @@ window.addEventListener("load",function(){
     grade: ['الاول', 'التاني', 'الثاني', 'التالت', 'الثالث', 'الاعدادي'],
     stop: ['في الواجب', 'الواجب', 'في الامتحان', 'الامتحان', 'في مجموعه', 'مجموعه', 'رقم', 'كود', 'كشف', 'تليفون', 'موبايل', 'رقمه', 'كوده']
   };
+  var YES = ['تمام', 'اوك', 'اوكي', 'ماشي', 'نفذ', 'ينفذ', 'ايوه'];
+  var NO = ['الغي', 'الغاء', 'بلاش', 'كنسل', 'لا'];
+  function isYes(t) { var n = norm(t); return YES.some(function (w) { return n === norm(w) || n.indexOf(norm(w)) === 0; }); }
+  function isNo(t) { var n = norm(t); return NO.some(function (w) { return n === norm(w) || n.indexOf(norm(w)) === 0; }); }
   function has(text, words) {
     var t = norm(text);
     for (var i = 0; i < words.length; i++) {
@@ -2567,18 +2571,27 @@ window.addEventListener("load",function(){
       return card(rowsOut);
     }
 
-    /* إضافة أو درجات: لازم تأكيد */
-    rowsOut.push(note('لسه محصلش حاجة. راجع اللي فوق وبعدين:', SM));
+    /* إضافة أو درجات: بنقول هنحطه فين، وبعدها «تمام» أو «الغي» */
+    var gradeTxt = GRADES[gradeFor(c)] || '—';
+    var where = c.kind === 'add'
+      ? ('استيراد طلبة — ' + gradeTxt + (c.group ? (' — ' + c.group) : ''))
+      : ('دفعة واحدة — ' + gradeTxt + (c.group ? (' — ' + c.group) : ''));
+    rowsOut.push(note('هيتسجل في: ' + where, P));
     rowsOut.push(el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, [
       el('button', {
-        style: BTN2, text: c.kind === 'add' ? 'افتح الاستيراد بالبيانات' : 'افتح دفعة واحدة بالدرجات',
-        onclick: function () { apply(c); }
+        style: BTN2, text: 'تمام',
+        onclick: function () { state.pending = false; apply(c); }
       }),
       el('button', {
-        style: BTN3, text: 'انسخ بس',
-        onclick: function () { copyFor(c); }
+        style: BTN3, text: 'الغي',
+        onclick: function () {
+          state.cmd = null; state.pending = false;
+          state.applyMsg = msg('اتلغى — مفيش أي حاجة اتسجلت.', true);
+          render();
+        }
       })
     ]));
+    rowsOut.push(note('أو قول «تمام» تنفّذ، أو «الغي» تلغي.', SM));
     if (state.applyMsg) rowsOut.push(state.applyMsg);
     return card(rowsOut);
   }
@@ -2611,6 +2624,20 @@ window.addEventListener("load",function(){
   function handle(text) {
     state.err = '';
     state.answer = null;
+
+    /* لو فيه أمر مستني تأكيد: «تمام» ينفذه و«الغي» يلغيه */
+    if (state.cmd && state.pending) {
+      if (isYes(text)) { var pend = state.cmd; state.pending = false; apply(pend); return; }
+      if (isNo(text)) {
+        state.cmd = null;
+        state.pending = false;
+        state.applyMsg = msg('اتلغى — مفيش أي حاجة اتسجلت.', true);
+        speak('تمام');
+        render();
+        return;
+      }
+    }
+
     var cmd = parseCommand(text, { groups: state.groups || [] });
     if (!cmd.kind) {
       state.cmd = null;
@@ -2626,6 +2653,7 @@ window.addEventListener("load",function(){
     }
     state.cmd = cmd;
     state.applyMsg = null;
+    state.pending = (cmd.kind === 'add' || cmd.kind === 'grades');
     render();
     /* الرد الصوتي: «تمام» بس. بيانات الطالب بتتقال لما يطلبها هو بس. */
     if (cmd.kind === 'lookup') speak('تمام');
@@ -2656,7 +2684,7 @@ window.addEventListener("load",function(){
 
   function apply(c) {
     var block = blockFor(c);
-    var grade = c.grade || guessGrade(c) || '';
+    var grade = c.grade || gradeFor(c) || '';
     var run = c.kind === 'add' ? fillImport(grade, block) : fillBulk(grade, c.group, block);
     state.applyMsg = note('بفتح الشاشة…');
     render();
@@ -2674,7 +2702,7 @@ window.addEventListener("load",function(){
     });
   }
 
-  function guessGrade(c) {
+  function gradeFor(c) {
     if (c.grade) return c.grade;
     var st = findStudent(state.rows || [], c.code, c.group);
     if (st.length && st[0].grade) return String(st[0].grade);
