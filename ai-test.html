@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T13-50Z";
+var BUILD="2026-12-22T14-00Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T13-50Z";
+  var BUILD="2026-12-22T14-00Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -1229,8 +1229,10 @@ window.addEventListener("load",function(){
     root.appendChild(head('مزامنة الأجهزة'));
     root.appendChild(note('الجهاز: ' + (c.label || '—')));
     root.appendChild(note(c.lastSync ? ('آخر مزامنة: ' + new Date(c.lastSync).toLocaleString('ar-EG')) : 'لسه ما اتعملتش مزامنة.'));
-    root.appendChild(note('الطلبة على السيرفر: ' + (c.serverCount || 0)));
+    var statusBox = el('div');
+    root.appendChild(statusBox);
     var out = el('div');
+    checkEnrolled(c, statusBox);
     root.appendChild(out);
     var conf = lsGet(CONF_KEY, []);
     if (conf.length) root.appendChild(note('نسخ متعارضة محفوظة: ' + conf.length + ' (اتحفظت عندك وملحقتش ترفع).'));
@@ -1386,6 +1388,56 @@ window.addEventListener("load",function(){
         forgetDevice(); render();
       }
     }));
+  }
+
+  /* هل الجهاز ده مسجل فعلاً على السيرفر اللي في الإعدادات؟
+     نداء خفيف: مزامنة بلا بيانات ومن رقم مراجعة كبير، بيرجع unauthorized لو الجهاز مش هناك. */
+  function checkEnrolled(c, box) {
+    box.innerHTML = '';
+    box.appendChild(note('بتأكد من السيرفر…'));
+    authed({ action: 'sync', since: 999999999, local: [], want: [] }).then(function (r) {
+      box.innerHTML = '';
+      if (r && r.ok) {
+        box.appendChild(msg('متصل بالسيرفر ✓ — الطلبة على السيرفر: ' + (r.serverCount || 0), true));
+        return;
+      }
+      if (r && r.error === 'unauthorized') {
+        box.appendChild(msg('الجهاز ده مش مسجل على السيرفر ده. مش هينفع يزامن غير لما يتسجل.', false));
+        box.appendChild(el('button', {
+          style: BTN2, text: 'إنشاء الخزنة هنا',
+          onclick: function () {
+            box.innerHTML = '';
+            box.appendChild(note('بجهز المفتاح على الجهاز…'));
+            createVault(c.url, c.label || 'جهاز محمد').then(function () {
+              box.innerHTML = '';
+              box.appendChild(msg('اتعملت الخزنة والجهاز بقى المالك. اضغط «زامن الآن» لترفع طلبة الموبايل.', true));
+            }).catch(function (e) {
+              box.innerHTML = '';
+              box.appendChild(msg(e.message === 'invite_required' ? 'السيرفر فيه خزنة بالفعل — لازم تدخل بكود جهاز موجود.' : ('مقدرتش أنشئ الخزنة (' + e.message + ').'), false));
+            });
+          }
+        }));
+        var jc = el('input', { style: INP + ';text-align:center;letter-spacing:4px', placeholder: 'كود الدخول (٦ حروف)' });
+        box.appendChild(jc);
+        box.appendChild(el('button', {
+          style: BTN, text: 'دخول بكود جهاز موجود',
+          onclick: function () {
+            joinVault(c.url, jc.value.trim(), c.label || 'جهاز مساعد').then(function () {
+              box.innerHTML = '';
+              box.appendChild(msg('الجهاز اتسجل على السيرفر. اضغط «زامن الآن».', true));
+            }).catch(function (e) {
+              box.innerHTML = '';
+              box.appendChild(msg('مقدرتش أدخل (' + e.message + ').', false));
+            });
+          }
+        }));
+        return;
+      }
+      box.appendChild(msg('مش عارف أتأكد من السيرفر دلوقتي (' + ((r && r.error) || '؟') + ').', false));
+    }).catch(function (e) {
+      box.innerHTML = '';
+      box.appendChild(msg('مش عارف أوصل للسيرفر (' + e.message + ').', false));
+    });
   }
 
   /* ------------------------------------------------------------------ start */
