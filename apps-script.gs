@@ -16,6 +16,8 @@ var T_INV = '_omda_invites';
 var T_STU = '_omda_students';
 var T_META = '_omda_meta';
 var SCHEMA = 1;
+/* رقم نسخة البوابة: الصفحة بتقارنه عشان تعرف إن السيرفر عنده المساعد الذكي */
+var GW_VER = 'ai-1';
 
 function doPost(e) {
   var res;
@@ -148,6 +150,13 @@ function students_() {
 /* ------------------------------------------------------------------- actions */
 
 function handle_(req) {
+  /* المساعد الذكي بيتكلم مع جوجل وممكن ياخد ٣٠ ثانية، فمش بنمسك القفل بتاع
+     المزامنة وهو شغال — وإلا باقي الأجهزة كانت هتستنى. */
+  var aiAction = String(req.action || '');
+  if (aiAction === 'aiStatus') return aiStatus_(req);
+  if (aiAction === 'aiKey') return aiSetKey_(req);
+  if (aiAction === 'aiRead') return aiRead_(req);
+
   setup_();
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -167,7 +176,7 @@ function handle_(req) {
 }
 
 function hello_() {
-  return { ok: true, schema: SCHEMA, hasVault: devices_().length > 0, rev: Number(metaGet_('rev', 0)), store: sheetUrl() };
+  return { ok: true, schema: SCHEMA, gw: GW_VER, hasVault: devices_().length > 0, rev: Number(metaGet_('rev', 0)), store: sheetUrl() };
 }
 
 function enroll_(req) {
@@ -311,4 +320,211 @@ function push_(req) {
     applied++;
   }
   return { ok: true, rev: Number(metaGet_('rev', 0)), applied: applied, rejects: rejects };
+}
+
+/* ============================================================================
+   المساعد الذكي — قراءة صور الكشوف وتحويلها لجدول
+   ----------------------------------------------------------------------------
+   المفتاح بيتخزن في خصائص السكربت (Script Properties) على سيرفر محمد،
+   ومش بيرجع للصفحة ولا بيتكتب في الكود. الصفحة بتبعت الصورة هنا، وهنا بس
+   بنكلم جوجل.
+   ========================================================================== */
+
+var AI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+var AI_MAX_PER_DAY = 40;
+var AI_DEFAULT_MODEL = 'gemini-flash-latest';
+var AI_DEFAULT_MODELS = ['gemini-flash-latest', 'gemini-3.6-flash', 'gemini-2.5-flash'];
+
+function aiProps_() { return PropertiesService.getScriptProperties(); }
+function aiKey_() { return String(aiProps_().getProperty('AI_KEY') || ''); }
+function aiModel_() { return String(aiProps_().getProperty('AI_MODEL') || AI_DEFAULT_MODEL); }
+function aiDay_() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd'); }
+function aiUsed_() { return Number(aiProps_().getProperty('AI_USED_' + aiDay_()) || 0); }
+function aiBump_() { aiProps_().setProperty('AI_USED_' + aiDay_(), String(aiUsed_() + 1)); }
+
+/* قايمة الموديلات من جوجل. بترجع null لو الشبكة/المفتاح مش سامحين. */
+function aiListModels_(key) {
+  var res = UrlFetchApp.fetch(AI_BASE + '/models?pageSize=200', {
+    method: 'get',
+    headers: { 'x-goog-api-key': key },
+    muteHttpExceptions: true
+  });
+  var code = res.getResponseCode();
+  if (code !== 200) return { error: code };
+  var j = {};
+  try { j = JSON.parse(res.getContentText() || '{}'); } catch (e) { return { error: code }; }
+  return { models: j.models || [] };
+}
+
+/* بنختار أسرع موديل فلاش متاح: أعلى رقم إصدار، ومن غير image/tts/live/preview */
+function aiPickModel_(models) {
+  var best = '', bestV = -1;
+  for (var i = 0; i < models.length; i++) {
+    var name = String((models[i] && models[i].name) || '').replace(/^models\//, '');
+    if (!name) continue;
+    var methods = models[i].supportedGenerationMethods || models[i].supportedActions || [];
+    if (methods.length && methods.indexOf('generateContent') < 0 && methods.indexOf('interactions.create') < 0) continue;
+    if (!/^gemini-[0-9.]+-flash$/.test(name)) continue;
+    var v = parseFloat(name.slice(7, name.length - 6));
+    if (isFinite(v) && v > bestV) { bestV = v; best = name; }
+  }
+  if (best) return best;
+  for (var k = 0; k < models.length; k++) {
+    var n2 = String((models[k] && models[k].name) || '').replace(/^models\//, '');
+    if (/flash/.test(n2) && !/image|tts|live|transcribe|omni|nano|preview/.test(n2)) return n2;
+  }
+  return '';
+}
+
+function aiPrompt_(mode) {
+  if (mode === 'grades') {
+    return [
+      'انت بتقرأ صورة كشف درجات مكتوب بخط اليد لمدرس رياضيات مصري.',
+      'اكتب النتيجة سطور بس، سطر لكل طالب، ومفيش أي كلام تاني قبل أو بعد، ولا ماركداون ولا ترقيم.',
+      'كل سطر بالشكل ده بالظبط: كود | درجة الواجب | درجة امتحان الحصة',
+      'قواعد:',
+      '- الكود أرقام إنجليزي بس.',
+      '- الدرجة تتكتب كده 18/20 (الدرجة اللي كتبها / الدرجة النهائية). لو الدرجة النهائية مش مكتوبة اكتب الرقم لوحده.',
+      '- لو الطالب محلش الواجب اكتب - (شرطة). ولو مش ممتحن اكتب لم يمتحن.',
+      '- ممنوع تخمن أي رقم. لو مش قادر تقرأ الدرجة سيب الخانة فاضية بين العلامتين.',
+      '- لو فوق الجدول مكتوب اسم مجموعة أو صف، اكتبه في أول سطر كده: مجموعة | الاسم',
+      '- لو في سطر مش قادر تفهمه، اكتبه كده: ؟ | النص اللي شفته',
+      'ممنوع أي شرح أو تعليق.'
+    ].join('\n');
+  }
+  return [
+    'انت بتقرأ صورة ورقة بيانات طلبة مكتوبة بخط اليد لمدرس رياضيات مصري.',
+    'اكتب النتيجة سطور بس، سطر لكل طالب، ومفيش أي كلام تاني قبل أو بعد، ولا ماركداون ولا ترقيم.',
+    'كل سطر بالشكل ده بالظبط وبالترتيب: كود | اسم الطالب | تليفون الطالب | تليفون ولي الأمر | المجموعة | ميعاد المجموعة',
+    'قواعد:',
+    '- الكود أرقام إنجليزي بس.',
+    '- التليفونات أرقام إنجليزي بس، من غير مسافات ولا شرطات.',
+    '- الأسماء زي ما هي مكتوبة بالعربي، من غير تصحيح إملائي.',
+    '- لو خانة مش موجودة أو مش مقروءة سيبها فاضية بين العلامتين.',
+    '- ممنوع تخمن أي حرف أو رقم. لو مش متأكد سيب الخانة فاضية.',
+    '- لو فوق الجدول مكتوب اسم الصف، اكتبه في أول سطر كده: صف | اسم الصف',
+    '- لو في سطر مش قادر تفهمه، اكتبه كده: ؟ | النص اللي شفته',
+    'ممنوع أي شرح أو تعليق.'
+  ].join('\n');
+}
+
+/* نداء جوجل. بيرجع { ok, text, model } أو { ok:false, error } */
+function aiCall_(key, model, mode, data, mime) {
+  var body = {
+    model: model,
+    store: false,
+    system_instruction: 'انت مساعد بيدوّن بيانات من صور كشوف. بتكتب سطور بس بالشكل المطلوب، ومبتخمنش أبدًا.',
+    input: [
+      { type: 'text', text: aiPrompt_(mode) },
+      { type: 'image', data: data, mime_type: mime }
+    ],
+    generation_config: { thinking_level: 'low' }
+  };
+  var res;
+  try {
+    res = UrlFetchApp.fetch(AI_BASE + '/interactions', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-goog-api-key': key },
+      payload: JSON.stringify(body),
+      muteHttpExceptions: true
+    });
+  } catch (e) {
+    return { ok: false, error: 'google_unreachable' };
+  }
+  var code = res.getResponseCode();
+  var txt = res.getContentText() || '';
+  if (code === 404) return { ok: false, error: 'model_missing' };
+  if (code === 401 || code === 403) return { ok: false, error: 'key_rejected' };
+  if (code === 429) return { ok: false, error: 'quota' };
+  if (code < 200 || code >= 300) {
+    return { ok: false, error: 'google_error', code: code, detail: txt.slice(0, 300) };
+  }
+  var j = {};
+  try { j = JSON.parse(txt); } catch (e) { return { ok: false, error: 'bad_json' }; }
+  if (j.status === 'failed') return { ok: false, error: 'model_failed', detail: String(j.error || '').slice(0, 200) };
+  var out = '';
+  var steps = j.steps || [];
+  for (var i = 0; i < steps.length; i++) {
+    if (String(steps[i] && steps[i].type) !== 'model_output') continue;
+    var c = steps[i].content || [];
+    for (var k = 0; k < c.length; k++) {
+      if (String(c[k] && c[k].type) === 'text') out += String(c[k].text || '');
+    }
+  }
+  if (!out && j.candidates) {
+    for (var c2 = 0; c2 < j.candidates.length; c2++) {
+      var parts = (j.candidates[c2].content || {}).parts || [];
+      for (var p = 0; p < parts.length; p++) out += String(parts[p].text || '');
+    }
+  }
+  out = String(out).trim();
+  if (!out) return { ok: false, error: 'empty' };
+  return { ok: true, text: out, model: model };
+}
+
+function aiStatus_(req) {
+  var me = auth_(req);
+  if (!me) return { ok: false, error: 'unauthorized' };
+  return {
+    ok: true,
+    hasKey: !!aiKey_(),
+    model: aiKey_() ? aiModel_() : '',
+    used: aiUsed_(),
+    limit: AI_MAX_PER_DAY,
+    admin: !!me.isAdmin
+  };
+}
+
+function aiSetKey_(req) {
+  var me = auth_(req);
+  if (!me) return { ok: false, error: 'unauthorized' };
+  if (!me.isAdmin) return { ok: false, error: 'not_admin' };
+  var k = String(req.apiKey || '').replace(/\s+/g, '');
+  if (!k) {
+    aiProps_().deleteProperty('AI_KEY');
+    aiProps_().deleteProperty('AI_MODEL');
+    return { ok: true, hasKey: false };
+  }
+  if (k.length < 20 || k.length > 200 || !/^[A-Za-z0-9_\-]+$/.test(k)) return { ok: false, error: 'bad_key' };
+  var list = aiListModels_(k);
+  if (list.error) {
+    if (list.error === 400 || list.error === 401 || list.error === 403) return { ok: false, error: 'key_rejected' };
+    return { ok: false, error: 'google_unreachable', code: list.error };
+  }
+  var pick = aiPickModel_(list.models) || AI_DEFAULT_MODEL;
+  aiProps_().setProperty('AI_KEY', k);
+  aiProps_().setProperty('AI_MODEL', pick);
+  return { ok: true, hasKey: true, model: pick };
+}
+
+function aiRead_(req) {
+  var me = auth_(req);
+  if (!me) return { ok: false, error: 'unauthorized' };
+  var key = aiKey_();
+  if (!key) return { ok: false, error: 'no_key' };
+  var used = aiUsed_();
+  if (used >= AI_MAX_PER_DAY) return { ok: false, error: 'daily_limit', limit: AI_MAX_PER_DAY };
+  var mode = String(req.mode || 'students') === 'grades' ? 'grades' : 'students';
+  var data = String(req.image || '');
+  if (data.indexOf(',') >= 0 && data.indexOf('base64') >= 0) data = data.slice(data.indexOf(',') + 1);
+  if (data.length < 2000) return { ok: false, error: 'image_too_small' };
+  if (data.length > 9000000) return { ok: false, error: 'image_too_big' };
+  var mime = String(req.mime || 'image/jpeg');
+  if (!/^image\/(jpeg|png|webp)$/.test(mime)) mime = 'image/jpeg';
+
+  var out = aiCall_(key, aiModel_(), mode, data, mime);
+  if (out.error === 'model_missing') {
+    var list = aiListModels_(key);
+    if (!list.error) {
+      var pick = aiPickModel_(list.models);
+      if (pick) {
+        aiProps_().setProperty('AI_MODEL', pick);
+        out = aiCall_(key, pick, mode, data, mime);
+      }
+    }
+  }
+  if (!out.ok) return out;
+  aiBump_();
+  return { ok: true, model: out.model, text: out.text, used: aiUsed_(), limit: AI_MAX_PER_DAY };
 }
