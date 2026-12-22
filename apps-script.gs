@@ -17,7 +17,7 @@ var T_STU = '_omda_students';
 var T_META = '_omda_meta';
 var SCHEMA = 1;
 /* رقم نسخة البوابة: الصفحة بتقارنه عشان تعرف إن السيرفر عنده المساعد الذكي */
-var GW_VER = 'ai-1';
+var GW_VER = 'ai-2';
 
 function doPost(e) {
   var res;
@@ -69,7 +69,7 @@ function sheet_(name, header) {
 }
 
 function setup_() {
-  sheet_(T_DEV, ['deviceId', 'label', 'verifier', 'createdAt', 'revokedAt']);
+  sheet_(T_DEV, ['deviceId', 'label', 'verifier', 'createdAt', 'revokedAt', 'ai']);
   sheet_(T_INV, ['codeHash', 'createdAt', 'usedAt']);
   sheet_(T_STU, ['sid', 'json', 't', 'rev', 'deviceId', 'deletedAt']);
   sheet_(T_META, ['key', 'value']);
@@ -134,7 +134,7 @@ function auth_(req) {
   if (!d) return null;
   if (String(d.v[4] || '') !== '') return null;             // ملغي
   if (sha_(req.key) !== String(d.v[2] || '')) return null;  // بصمة مش مطابقة
-  return { deviceId: String(d.v[0]), label: String(d.v[1] || ''), isAdmin: d.row === 0 };
+  return { deviceId: String(d.v[0]), label: String(d.v[1] || ''), isAdmin: d.row === 0, ai: String(d.v[5] || '') === '1' };
 }
 
 function students_() {
@@ -156,6 +156,8 @@ function handle_(req) {
   if (aiAction === 'aiStatus') return aiStatus_(req);
   if (aiAction === 'aiKey') return aiSetKey_(req);
   if (aiAction === 'aiRead') return aiRead_(req);
+  if (aiAction === 'aiGrant') return aiGrant_(req);
+  if (aiAction === 'aiPlan') return aiPlan_(req);
 
   setup_();
   var lock = LockService.getScriptLock();
@@ -225,7 +227,7 @@ function devicesAction_(req) {
   var r = devices_();
   var out = [];
   for (var i = 0; i < r.length; i++) {
-    out.push({ id: String(r[i][0]), label: String(r[i][1] || ''), created: String(r[i][3] || ''), revoked: String(r[i][4] || '') !== '', me: String(r[i][0]) === me.deviceId });
+    out.push({ id: String(r[i][0]), label: String(r[i][1] || ''), created: String(r[i][3] || ''), revoked: String(r[i][4] || '') !== '', me: String(r[i][0]) === me.deviceId, ai: String(r[i][5] || '') === '1' });
   }
   return { ok: true, devices: out };
 }
@@ -464,6 +466,103 @@ function aiCall_(key, model, mode, data, mime) {
   return { ok: true, text: out, model: model };
 }
 
+/* مين مسموح له يستخدم الذكاء الاصطناعي: المالك، أو جهاز المالك فعّله له */
+function aiAllowed_(me) { return !!(me && (me.isAdmin || me.ai)); }
+
+function aiGrant_(req) {
+  var me = auth_(req);
+  if (!me) return { ok: false, error: 'unauthorized' };
+  if (!me.isAdmin) return { ok: false, error: 'not_admin' };
+  var d = findDevice_(req.id);
+  if (!d) return { ok: false, error: 'not_found' };
+  if (String(d.v[0]) === me.deviceId) return { ok: false, error: 'owner_always' };
+  var on = req.on === true || req.on === 'true' || req.on === 1;
+  sheet_(T_DEV).getRange(d.row + 2, 6).setValue(on ? '1' : '');
+  return { ok: true, id: String(d.v[0]), ai: on };
+}
+
+/* كلام حر -> أمر على المنصة. بيرجع JSON للصفحة تراجعه وتستأذن. */
+function aiPlan_(req) {
+  var me = auth_(req);
+  if (!me) return { ok: false, error: 'unauthorized' };
+  if (!aiAllowed_(me)) return { ok: false, error: 'no_ai_access' };
+  var key = aiKey_();
+  if (!key) return { ok: false, error: 'no_key' };
+  var used = aiUsed_();
+  if (used >= AI_MAX_PER_DAY) return { ok: false, error: 'daily_limit', limit: AI_MAX_PER_DAY };
+  var text = String(req.text || '').slice(0, 500).trim();
+  if (!text) return { ok: false, error: 'empty' };
+  var out = aiPlanCall_(key, aiModel_(), text, req.hint || {});
+  if (out.error === 'model_missing') {
+    var list = aiListModels_(key);
+    if (!list.error) {
+      var pick = aiPickModel_(list.models);
+      if (pick) {
+        aiProps_().setProperty('AI_MODEL', pick);
+        out = aiPlanCall_(key, pick, text, req.hint || {});
+      }
+    }
+  }
+  if (!out.ok) return out;
+  aiBump_();
+  return { ok: true, model: out.model, action: out.action, used: aiUsed_(), limit: AI_MAX_PER_DAY };
+}
+
+function aiPlanCall_(key, model, text, hint) {
+  var groups = (hint.groups || []).slice(0, 40).join(' | ');
+  var prompt = [
+    'انت بتحوّل كلام مدرس رياضيات مصري (عامية) لأمر على منصة تسجيل طلبة.',
+    'رجّع JSON بس، من غير أي كلام قبله أو بعده، بالشكل ده بالظبط:',
+    '{"action":"add|grades|lookup|read|none","code":"","name":"","phone":"","parent":"","group":"","grade":"","hw":"","exam":""}',
+    'المعاني:',
+    '- add: إضافة طالب جديد. املأ name و code و group و phone و parent لو اتقالوا.',
+    '- grades: تسجيل درجات طالب موجود. املأ code و group و hw و exam (كل درجة زي "18/20").',
+    '- lookup: سؤال عن صاحب كود. املأ code و group.',
+    '- read: طلب إنه يقرا بيانات طالب بصوت عالي. املأ code و group.',
+    '- none: الكلام مش أمر على المنصة.',
+    'grade: "1" أو "2" أو "3" لو الصف اتقال (الأول/الثاني/الثالث الإعدادي).',
+    'المجموعات الموجودة: ' + (groups || '(مفيش)'),
+    'قواعد: متخمنش اسم أو رقم مش متقال. لو الكلام مش واضح رجّع none.',
+    'كلام المدرس: "' + text + '"'
+  ].join('\n');
+  var body = {
+    model: model,
+    store: false,
+    system_instruction: 'انت بتحول كلام لمخطط JSON بس. مفيش شرح.',
+    input: [{ type: 'text', text: prompt }],
+    generation_config: { thinking_level: 'low' }
+  };
+  var res;
+  try {
+    res = UrlFetchApp.fetch(AI_BASE + '/interactions', {
+      method: 'post', contentType: 'application/json',
+      headers: { 'x-goog-api-key': key }, payload: JSON.stringify(body), muteHttpExceptions: true
+    });
+  } catch (e) { return { ok: false, error: 'google_unreachable' }; }
+  var code = res.getResponseCode();
+  if (code === 404) return { ok: false, error: 'model_missing' };
+  if (code === 401 || code === 403) return { ok: false, error: 'key_rejected' };
+  if (code === 429) return { ok: false, error: 'quota' };
+  if (code < 200 || code >= 300) return { ok: false, error: 'google_error', code: code };
+  var j = {};
+  try { j = JSON.parse(res.getContentText() || '{}'); } catch (e) { return { ok: false, error: 'bad_json' }; }
+  var raw = '';
+  var steps = j.steps || [];
+  for (var i = 0; i < steps.length; i++) {
+    if (String(steps[i] && steps[i].type) !== 'model_output') continue;
+    var c = steps[i].content || [];
+    for (var k = 0; k < c.length; k++) if (String(c[k] && c[k].type) === 'text') raw += String(c[k].text || '');
+  }
+  raw = String(raw).replace(/```json/gi, '').replace(/```/g, '').trim();
+  var a = null;
+  try { a = JSON.parse(raw); } catch (e) {
+    var m = /\{[\s\S]*\}/.exec(raw);
+    if (m) { try { a = JSON.parse(m[0]); } catch (e2) { a = null; } }
+  }
+  if (!a || typeof a !== 'object') return { ok: false, error: 'bad_plan' };
+  return { ok: true, model: model, action: a };
+}
+
 function aiStatus_(req) {
   var me = auth_(req);
   if (!me) return { ok: false, error: 'unauthorized' };
@@ -473,7 +572,8 @@ function aiStatus_(req) {
     model: aiKey_() ? aiModel_() : '',
     used: aiUsed_(),
     limit: AI_MAX_PER_DAY,
-    admin: !!me.isAdmin
+    admin: !!me.isAdmin,
+    ai: aiAllowed_(me)
   };
 }
 
@@ -502,6 +602,7 @@ function aiSetKey_(req) {
 function aiRead_(req) {
   var me = auth_(req);
   if (!me) return { ok: false, error: 'unauthorized' };
+  if (!aiAllowed_(me)) return { ok: false, error: 'no_ai_access' };
   var key = aiKey_();
   if (!key) return { ok: false, error: 'no_key' };
   var used = aiUsed_();
