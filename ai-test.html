@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T03-55Z";
+var BUILD="2026-12-22T13-20Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T03-55Z";
+  var BUILD="2026-12-22T13-20Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -1295,6 +1295,20 @@ window.addEventListener("load",function(){
       }
     }));
 
+    var copyOut2 = el('div');
+    root.appendChild(el('button', {
+      style: BTN, text: 'انسخ كود السيرفر',
+      onclick: function () {
+        copyOut2.innerHTML = '';
+        copyText(GATEWAY).then(function () {
+          copyOut2.appendChild(msg('اتنسخ ✓ — الصقه في محرر Apps Script بدل الكود القديم كله، وبعدها Deploy → Manage deployments → ✏️ → New version.', true));
+        }).catch(function () {
+          copyOut2.appendChild(msg('مقدرتش أنسخ لوحدي. جرب من كروم على الكمبيوتر.', false));
+        });
+      }
+    }));
+    root.appendChild(note('لو شاشة المساعد الذكي قالتلك «السيرفر قديم»، انسخ الكود ده والصقه في Apps Script وانشر نسخة جديدة.'));
+    root.appendChild(copyOut2);
     root.appendChild(el('button', {
       style: BTN + ';border-color:#64748b;color:#94a3b8', text: 'فصل الجهاز ده',
       onclick: function () {
@@ -1686,6 +1700,7 @@ window.addEventListener("load",function(){
 
   function renderVersion() {
     root.appendChild(head('السيرفر قديم'));
+    var out2 = el('div');
     root.appendChild(card([
       note('السيرفر اللي عندك مش فيه المساعد الذكي. لازم تلزق نسخة الكود الجديدة:'),
       note('١) افتح شاشة المزامنة (الزرار ☁).', SM),
@@ -1694,7 +1709,20 @@ window.addEventListener("load",function(){
       note('٤) Deploy → Manage deployments → ✏️ → Version: New version → Deploy.', SM),
       note('الخطوات دي مش بتمسح بياناتك ولا مفاتيح أجهزتك.', SM),
       el('button', {
-        style: BTN2, text: 'افتح شاشة المزامنة',
+        style: BTN2, text: 'انسخ كود السيرفر',
+        onclick: function () {
+          copyText(window.GATEWAY || '').then(function () {
+            out2.innerHTML = '';
+            out2.appendChild(msg('اتنسخ ✓ — الصقه في محرر Apps Script بدل القديم، وبعدها Deploy → New version.', true));
+          }).catch(function () {
+            out2.innerHTML = '';
+            out2.appendChild(msg('مقدرتش أنسخ لوحدي. جرب من كروم.', false));
+          });
+        }
+      }),
+      out2,
+      el('button', {
+        style: BTN3, text: 'افتح شاشة المزامنة',
         onclick: function () { close(); if (window.OmdaSync && window.OmdaSync.open) window.OmdaSync.open(); }
       })
     ]));
