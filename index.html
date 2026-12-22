@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T13-30Z";
+var BUILD="2026-12-22T13-45Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T13-30Z";
+  var BUILD="2026-12-22T13-45Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -1295,6 +1295,64 @@ window.addEventListener("load",function(){
       }
     }));
 
+    var srvOut = el('div');
+    root.appendChild(el('button', {
+      style: BTN, text: 'تغيير السيرفر',
+      onclick: function () {
+        srvOut.innerHTML = '';
+        var urlInp = el('input', { style: INP, value: c.url || '', placeholder: 'https://script.google.com/macros/s/.../exec' });
+        var srvBox = el('div', { style: 'display:flex;flex-direction:column;gap:8px;margin-top:8px' });
+        srvBox.appendChild(note('السيرفر الجديد بيبدأ فاضي. أول مزامنة هترفع طلبة الجهاز ده عليه. بيانات الطلبة على الجهاز ومفتاحه مش هيتمسحوا.'));
+        srvBox.appendChild(urlInp);
+        srvBox.appendChild(el('button', {
+          style: BTN2, text: 'اتأكد من الرابط الجديد',
+          onclick: function () {
+            var u = urlInp.value.trim();
+            if (!u) { srvBox.appendChild(msg('اكتب رابط السيرفر الأول.', false)); return; }
+            srvBox.appendChild(note('بجرّب…'));
+            testUrl(u).then(function () {
+              var next = cfg() || {};
+              next.url = u;
+              next.since = 0;
+              next.lastSync = '';
+              next.serverCount = 0;
+              saveCfg(next);
+              srvBox.innerHTML = '';
+              srvBox.appendChild(msg('الرابط اتغير ✓ — والسيرفر الجديد لسه محتاج تسجيل الجهاز ده:', true));
+              srvBox.appendChild(el('button', {
+                style: BTN2, text: 'إنشاء الخزنة على السيرفر الجديد',
+                onclick: function () {
+                  createVault(u, (cfg() && cfg().label) || 'جهاز محمد').then(function () {
+                    srvBox.innerHTML = '';
+                    srvBox.appendChild(msg('اتعملت الخزنة على السيرفر الجديد. أول مزامنة هترفع طلبة الجهاز.', true));
+                    setTimeout(render, 900);
+                  }).catch(function (e) { srvBox.appendChild(msg('مقدرتش أنشئ الخزنة (' + e.message + ').', false)); });
+                }
+              }));
+              var joinCode = el('input', { style: INP + ';text-align:center;letter-spacing:4px', placeholder: 'كود الدخول (٦ حروف)' });
+              srvBox.appendChild(joinCode);
+              srvBox.appendChild(el('button', {
+                style: BTN, text: 'دخول بكود جهاز موجود',
+                onclick: function () {
+                  joinVault(u, joinCode.value.trim(), (cfg() && cfg().label) || 'جهاز مساعد').then(function () {
+                    srvBox.innerHTML = '';
+                    srvBox.appendChild(msg('الجهاز دخل على السيرفر الجديد.', true));
+                    setTimeout(render, 900);
+                  }).catch(function (e) {
+                    var m = { invite_required: 'الكود مطلوب.', invite_invalid: 'الكود مش صح أو مستعمل.', invite_expired: 'الكود قديم، هات كود جديد.' };
+                    srvBox.appendChild(msg(m[e.message] || ('مقدرتش أدخل (' + e.message + ').'), false));
+                  });
+                }
+              }));
+            }).catch(function (e) {
+              srvBox.appendChild(msg('الرابط مش شغال (' + e.message + '). اتأكد إنك نشرت السكربت كـ Web App.', false));
+            });
+          }
+        }));
+        srvOut.appendChild(srvBox);
+      }
+    }));
+    root.appendChild(srvOut);
     var copyOut2 = el('div');
     root.appendChild(el('button', {
       style: BTN, text: 'انسخ كود السيرفر',
