@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T16-48Z";
+var BUILD="2026-12-22T17-02Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T16-48Z";
+  var BUILD="2026-12-22T17-02Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -3758,7 +3758,8 @@ window.addEventListener("load",function(){
   function head() {
     return el('div', { style: 'display:flex;align-items:center;gap:8px' }, [
       el('button', { style: BTN + ';flex:none', text: '✕', onclick: close }),
-      el('h2', { style: H + ';flex:1', text: 'أوامر صوتية' })
+      el('h2', { style: H + ';flex:1', text: 'أوامر صوتية' }),
+      el('span', { style: SM + ';flex:none;font-size:11px', text: 'نسخة ' + (window.BUILD || '؟') })
     ]);
   }
   function copyText(txt) {
@@ -3812,13 +3813,20 @@ window.addEventListener("load",function(){
       onclick: function () { state.convo = false; stopListen(true); state.answer = card([note('قفلت السماع.', P)]); render(); }
     }));
 
-    body.push(note('أو اكتب الأمر:', SM));
-    var inp = el('input', { style: INP, placeholder: 'مثال: ضيف الطالب أحمد محمود كود ١١ مجموعة الجمعة', value: lastText });
-    body.push(inp);
-    body.push(el('button', {
-      style: BTN, text: 'نفّذ المكتوب',
-      onclick: function () { var v = inp.value.trim(); if (v) { lastText = v; handle(v); } }
-    }));
+    if (!state.typing) {
+      body.push(el('button', {
+        style: BTN3, text: '⌨️ اكتب بدل ما تتكلم',
+        onclick: function () { state.typing = true; render(); }
+      }));
+    } else {
+      body.push(note('اكتب الأمر:', SM));
+      var inp = el('input', { style: INP, placeholder: 'مثال: بيانات الطالب كريم مصطفى', value: lastText });
+      body.push(inp);
+      body.push(el('button', {
+        style: BTN, text: 'نفّذ المكتوب',
+        onclick: function () { var v = inp.value.trim(); if (v) { lastText = v; handle(v); } }
+      }));
+    }
 
     /* اللي اتفهم */
     if (state.cmd) body.push(cmdCard(state.cmd));

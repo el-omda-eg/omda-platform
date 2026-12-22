@@ -59,7 +59,8 @@ self.addEventListener('fetch', function (e) {
     try { var qb = url.searchParams.get('b'); if (qb) want = qb; } catch (e0) {}
     e.respondWith((async function () {
       try {
-        var fresh = await fetch(abs('./index.html?b=' + encodeURIComponent(want)), { cache: 'no-store' });
+        /* بنضيف بصمة وقت عشان شبكة جيت هب ما تخدمش نسخة قديمة متخزنة لنفس اللينك */
+        var fresh = await fetch(abs('./index.html?b=' + encodeURIComponent(want) + '&t=' + Date.now()), { cache: 'no-store' });
         if (fresh && fresh.ok) {
           var c = await caches.open(CACHE);
           try { await c.put(abs('./index.html'), fresh.clone()); } catch (e1) {}
