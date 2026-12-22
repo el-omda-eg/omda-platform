@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T15-57Z";
+var BUILD="2026-12-22T16-03Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T15-57Z";
+  var BUILD="2026-12-22T16-03Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -3736,9 +3736,10 @@ window.addEventListener("load",function(){
   var root = null, state = {}, rec = null, wake = false, listening = false, lastText = '';
 
   function close() {
-    stopListen();
+    if (!wake) stopListen();   /* لو كلمة التنبيه شغالة، السماع بيفضل شغال واللوحة بتقفل */
     if (root && root.parentNode) root.parentNode.removeChild(root);
     root = null;
+    paint();
   }
   function note(t, s) { return el('p', { style: s || P, text: t }); }
   function msg(t, ok) { return el('p', { style: P + ';color:' + (ok ? '#5eead4' : '#fca5a5'), text: t }); }
@@ -4116,60 +4117,122 @@ window.addEventListener("load",function(){
   /* ---------------------------------------------------------- الاستماع */
   function SR() { return window.SpeechRecognition || window.webkitSpeechRecognition; }
 
+  /* حالة السماع ظاهرة دايمًا — حتى واللوحة مقفولة */
+  var wakeErr = '', restarts = 0;
+
+  function paint() {
+    var f = document.getElementById('omda-voice-fab');
+    var p = document.getElementById('omda-voice-state');
+    if (!p && document.body) {
+      p = el('div', {
+        id: 'omda-voice-state',
+        style: 'position:fixed;left:60px;bottom:180px;z-index:2147482001;max-width:58vw;padding:6px 10px;' +
+          'border-radius:999px;font:inherit;font-size:12px;line-height:1.45;display:none;direction:rtl;' +
+          'background:rgba(6,26,29,.95);border:1px solid #2dd4bf;color:#5eead4;cursor:pointer',
+        onclick: open
+      });
+      document.body.appendChild(p);
+    }
+    var txt = '', col = '#5eead4', bd = '#2dd4bf';
+    if (wakeErr) { txt = wakeErr; col = '#fca5a5'; bd = '#fca5a5'; }
+    else if (wake && listening) { txt = '🎤 بيسمع — قول «هاي عمدة» وبعدها الأمر'; }
+    else if (wake) { txt = '🎤 بجهّز السماع…'; }
+    if (p) {
+      if (p.textContent !== txt) p.textContent = txt;
+      p.style.display = txt ? 'block' : 'none';
+      p.style.color = col; p.style.borderColor = bd;
+    }
+    if (f) {
+      f.textContent = wake ? (wakeErr ? '🔇' : '🎙️') : '🎤';
+      f.style.borderColor = wakeErr ? '#fca5a5' : '#2dd4bf';
+      f.style.color = wakeErr ? '#fca5a5' : '#5eead4';
+    }
+  }
+
+  function micState() {
+    if (!navigator.permissions || !navigator.permissions.query) return Promise.resolve('unknown');
+    return navigator.permissions.query({ name: 'microphone' }).then(function (s) { return s.state; })
+      .catch(function () { return 'unknown'; });
+  }
+
   function startListen(wakeMode) {
     var Ctor = SR();
-    if (!Ctor) { state.err = 'المتصفح مش بيدعم الكلام. استخدم الكتابة.'; render(); return; }
-    try { if (rec) rec.abort(); } catch (e) {}
-    rec = new Ctor();
-    rec.lang = 'ar-EG';
-    rec.continuous = !!wakeMode;
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    listening = true;
-    state.err = '';
-    render();
-    rec.onresult = function (ev) {
-      var txt = '';
-      for (var i = ev.resultIndex; i < ev.results.length; i++) txt += ev.results[i][0].transcript + ' ';
-      txt = txt.trim();
-      if (!txt) return;
-      if (wakeMode) {
-        var hit = findWake(txt);
-        if (!hit) return;
-        if (!hit.after) {
-          state.err = '';
-          state.applyMsg = msg('سامعك — قول الأمر بعد كلمة التنبيه.', true);
-          render();
+    if (!Ctor) {
+      wakeErr = 'المتصفح ده مش بيدعم الكلام. استخدم الكتابة.';
+      state.err = wakeErr; paint(); render(); return;
+    }
+    micState().then(function (perm) {
+      if (perm === 'denied') {
+        wakeErr = 'المايك مقفول للموقع ده. افتحه من كروم: الزرار اللي جانب العنوان ← إعدادات الموقع ← المايك ← اسمح.';
+        state.err = wakeErr; wake = false; listening = false; paint(); render(); return;
+      }
+      try { if (rec) rec.abort(); } catch (e) {}
+      rec = new Ctor();
+      rec.lang = 'ar-EG';
+      rec.continuous = !!wakeMode;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      listening = true;
+      state.err = '';
+      paint(); render();
+      rec.onstart = function () { listening = true; wakeErr = ''; restarts = 0; paint(); };
+      rec.onresult = function (ev) {
+        restarts = 0;
+        var txt = '';
+        for (var i = ev.resultIndex; i < ev.results.length; i++) txt += ev.results[i][0].transcript + ' ';
+        txt = txt.trim();
+        if (!txt) return;
+        if (wakeMode) {
+          var hit = findWake(txt);
+          if (!hit) return;
+          if (!hit.after) {
+            state.err = '';
+            state.applyMsg = msg('سامعك — قول الأمر بعد كلمة التنبيه.', true);
+            render();
+            return;
+          }
+          lastText = hit.after;
+          handle(hit.after);
           return;
         }
-        lastText = hit.after;
-        handle(hit.after);
-        return;
-      }
-      lastText = txt;
-      handle(txt);
-    };
-    rec.onerror = function (ev) {
-      listening = false;
-      var m = {
-        'not-allowed': 'المتصفح رافض المايك. لازم تسمح للموقع بالمايك من إعدادات كروم.',
-        'service-not-allowed': 'المايك مقفول من النظام.',
-        'no-speech': 'مسمعتش حاجة. جرب تاني.',
-        'network': 'الكلام محتاج نت. جرب تاني أو اكتب.',
-        'audio-capture': 'مفيش مايك متاح.'
+        lastText = txt;
+        handle(txt);
       };
-      state.err = m[ev.error] || ('حصلت مشكلة في السماع (' + ev.error + ').');
-      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') stopWake();
-      render();
-    };
-    rec.onend = function () {
-      listening = false;
-      if (wake && root && document.visibilityState === 'visible') {
-        setTimeout(function () { if (wake && root && !listening) startListen(true); }, 400);
+      rec.onerror = function (ev) {
+        listening = false;
+        var m = {
+          'not-allowed': 'المتصفح رافض المايك. لازم تسمح للموقع بالمايك من إعدادات كروم.',
+          'service-not-allowed': 'المايك مقفول من النظام.',
+          'no-speech': 'مسمعتش حاجة. جرب تاني.',
+          'network': 'الكلام محتاج نت. جرب تاني أو اكتب.',
+          'audio-capture': 'مفيش مايك متاح.'
+        };
+        var e = m[ev.error] || ('حصلت مشكلة في السماع (' + ev.error + ').');
+        if (ev.error === 'no-speech' && wakeMode) { paint(); return; }   /* السكوت طبيعي في وضع السماع */
+        state.err = e;
+        if (wakeMode) wakeErr = e;
+        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') stopWake();
+        paint(); render();
+      };
+      rec.onend = function () {
+        listening = false;
+        if (wake && document.visibilityState === 'visible') {
+          restarts++;
+          if (restarts > 8) {
+            wake = false;
+            wakeErr = 'السماع وقف لوحده. دوس 🎤 وشغّله تاني.';
+            paint(); render(); return;
+          }
+          setTimeout(function () { if (wake && !listening) startListen(true); }, 400);
+        }
+        paint(); if (root) render();
+      };
+      try { rec.start(); } catch (e) {
+        listening = false;
+        wakeErr = 'مقدرتش أشغل المايك. جرب تدوس 🎤 تاني.';
+        state.err = wakeErr; paint(); render();
       }
-      if (root) render();
-    };
-    try { rec.start(); } catch (e) { state.err = 'مقدرتش أشغل المايك.'; render(); }
+    });
   }
 
   function stopListen(showErr) {
@@ -4181,19 +4244,25 @@ window.addEventListener("load",function(){
 
   function startWake() {
     wake = true;
+    wakeErr = '';
+    restarts = 0;
+    paint();
     startListen(true);
   }
   function stopWake() {
     wake = false;
+    wakeErr = '';
     stopListen();
+    paint();
   }
 
-  /* السمع بيقف أول ما يسيب الصفحة أو يخفيها أو يقفل الشاشة */
+  /* السمع بيقف لو الصفحة اتخفت (قفل الشاشة أو خرجت من المنصة)، وبيرجع لوحده لما ترجع */
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible' && (wake || listening)) stopWake();
+    else paint();
   });
   window.addEventListener('pagehide', function () { if (wake || listening) stopWake(); });
-  window.addEventListener('blur', function () { if (wake) stopWake(); });
+  document.addEventListener('click', function () { setTimeout(paint, 60); }, true);
 
   /* ------------------------------------------------------------- زر عائم */
   function fab() {
@@ -4205,6 +4274,7 @@ window.addEventListener("load",function(){
       text: '🎤', onclick: open
     });
     document.body.appendChild(b);
+    paint();
   }
 
   window.OmdaVoice = {
