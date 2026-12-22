@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T13-45Z";
+var BUILD="2026-12-22T13-50Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T13-45Z";
+  var BUILD="2026-12-22T13-50Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -1170,6 +1170,7 @@ window.addEventListener("load",function(){
           out.innerHTML = '';
           var next = cfg() || {};
           next.url = url.value.trim();
+          if (r.store) next.store = r.store;
           saveCfg(next);
           out.appendChild(msg(r.hasVault ? 'الرابط شغال، والخزنة موجودة. كمّل للخطوة ٢.' : 'الرابط شغال، ودي أول مرة. كمّل للخطوة ٢.', true));
           setTimeout(render, 900);
@@ -1193,7 +1194,18 @@ window.addEventListener("load",function(){
           createVault(c.url, 'جهاز محمد').then(function () {
             out2.innerHTML = ''; out2.appendChild(msg('اتعملت الخزنة والمفتاح محفوظ على الجهاز ده بس.', true));
             setTimeout(function () { render(); }, 800);
-          }).catch(function (e) { out2.innerHTML = ''; out2.appendChild(msg('مقدرتش أنشئ الخزنة (' + e.message + ').', false)); });
+          }).catch(function (e) {
+            out2.innerHTML = '';
+            if (e.message === 'invite_required') {
+              var cc = cfg() || {};
+              out2.appendChild(msg('السيرفر ده فيه خزنة بالفعل وجهاز متسجل عليها — يعني ده نفس السيرفر القديم مش سيرفر فاضي.', false));
+              out2.appendChild(note('بيانات جهازك اتمسحت وقت «فصل الجهاز»، عشان كده مش عارف يدخل. الحل: افتح تاب _omda_devices في خزنة السيرفر وامسح الصفوف اللي تحت العنوان، وبعدها اضغط «إنشاء الخزنة» تاني. طلبة السيرفر (_omda_students) مش هيتمسحوا.'));
+              if (cc.store) out2.appendChild(el('a', { href: cc.store, target: '_blank', rel: 'noopener', style: BTN + ';text-decoration:none;text-align:center;display:block', text: 'افتح خزنة السيرفر' }));
+              out2.appendChild(note('بديل: Apps Script ← Project Settings ← Script Properties ← امسح SHEET_ID، وبعدها «إنشاء الخزنة» هيعمل خزنة جديدة فاضية، والطلبة هترفع من الموبايل في أول مزامنة.'));
+            } else {
+              out2.appendChild(msg('مقدرتش أنشئ الخزنة (' + e.message + ').', false));
+            }
+          });
         }
       }));
       root.appendChild(el('button', {
