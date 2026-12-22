@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T16-04Z";
+var BUILD="2026-12-22T16-25Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T16-04Z";
+  var BUILD="2026-12-22T16-25Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -771,7 +771,7 @@ window.addEventListener("load",function(){
   var IDS_KEY = 'omda-sync-ids.v1';
   var CHUNK = ['sc-students.v4.0', 'sc-students.v4.1', 'sc-students.v4.2', 'sc-students.v4.3'];
   var MAX_CHUNK = 200000;
-  var GATEWAY = "/**\n * منصة العمدة — بوابة المزامنة\n * ------------------------------------------------------------\n * الكود ده بيتحط في مشروع Apps Script مستقل (script.google.com) وبينشر كـ Web App.\n * الشيت بتاعه بيعمله بنفسه أول مرة — مش محتاج تعمل شيت ولا تفتح تطبيق Sheets.\n * بيبني كل التابات اللي محتاجها بنفسه أول مرة — مش محتاج تعمل تاب بيدك.\n *\n * قواعد الأمان:\n *  - مفيش أي مفتاح مكتوب هنا ولا في الشيت.\n *  - كل جهاز بيعمل مفتاحه بنفسه على الجهاز، والشيت بيخزن بصمة (SHA-256) بس.\n *  - إلغاء جهاز = تعليم صفه إنه ملغي، وباقي الأجهزة بتكمل عادي.\n */\n\nvar T_DEV = '_omda_devices';\nvar T_INV = '_omda_invites';\nvar T_STU = '_omda_students';\nvar T_META = '_omda_meta';\nvar SCHEMA = 1;\n/* رقم نسخة البوابة: الصفحة بتقارنه عشان تعرف إن السيرفر عنده المساعد الذكي */\nvar GW_VER = 'ai-2';\n\nfunction doPost(e) {\n  var res;\n  try {\n    var req = JSON.parse((e && e.postData && e.postData.contents) || '{}');\n    res = handle_(req);\n  } catch (err) {\n    res = { ok: false, error: 'bad_request' };\n  }\n  return ContentService.createTextOutput(JSON.stringify(res))\n    .setMimeType(ContentService.MimeType.JSON);\n}\n\nfunction doGet() {\n  return ContentService.createTextOutput(JSON.stringify({ ok: true, schema: SCHEMA, note: 'omda-gateway' }))\n    .setMimeType(ContentService.MimeType.JSON);\n}\n\n/* ------------------------------------------------------------------ helpers */\n\n/* الشيت بيتعمل من السكربت نفسه أول مرة، وبنحفظ رقمه في خصائص السكربت.\n   يعني مش محتاج تعمل شيت بيدك ولا تحتاج تطبيق Sheets على الموبايل. */\nfunction book_() {\n  var props = PropertiesService.getScriptProperties();\n  var id = props.getProperty('SHEET_ID');\n  if (!id) {\n    var ss = SpreadsheetApp.create('خزنة منصة العمدة');\n    props.setProperty('SHEET_ID', ss.getId());\n    return ss;\n  }\n  return SpreadsheetApp.openById(id);\n}\n\nfunction sheetUrl() {\n  try { return book_().getUrl(); } catch (e) { return ''; }\n}\n\nfunction sheet_(name, header) {\n  var b = book_();\n  var s = b.getSheetByName(name);\n  if (!s) {\n    s = b.insertSheet(name);\n    if (header && header.length) s.appendRow(header);\n    s.setFrozenRows(1);\n  } else if (header && s.getLastRow() === 0) {\n    s.appendRow(header);\n  }\n  return s;\n}\n\nfunction setup_() {\n  sheet_(T_DEV, ['deviceId', 'label', 'verifier', 'createdAt', 'revokedAt', 'ai']);\n  sheet_(T_INV, ['codeHash', 'createdAt', 'usedAt']);\n  sheet_(T_STU, ['sid', 'json', 't', 'rev', 'deviceId', 'deletedAt']);\n  sheet_(T_META, ['key', 'value']);\n}\n\nfunction rows_(name) {\n  var s = sheet_(name);\n  var last = s.getLastRow();\n  if (last < 2) return [];\n  return s.getRange(2, 1, last - 1, s.getLastColumn()).getValues();\n}\n\nfunction metaGet_(k, def) {\n  var r = rows_(T_META);\n  for (var i = 0; i < r.length; i++) if (String(r[i][0]) === k) return r[i][1];\n  return def;\n}\n\nfunction metaSet_(k, v) {\n  var s = sheet_(T_META);\n  var r = rows_(T_META);\n  for (var i = 0; i < r.length; i++) {\n    if (String(r[i][0]) === k) { s.getRange(i + 2, 2).setValue(v); return; }\n  }\n  s.appendRow([k, v]);\n}\n\nfunction nextRev_() {\n  var v = Number(metaGet_('rev', 0)) + 1;\n  metaSet_('rev', v);\n  return v;\n}\n\nfunction sha_(s) {\n  var d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s), Utilities.Charset.UTF_8);\n  var out = '';\n  for (var i = 0; i < d.length; i++) {\n    var b = (d[i] < 0 ? d[i] + 256 : d[i]).toString(16);\n    out += (b.length === 1 ? '0' : '') + b;\n  }\n  return out;\n}\n\nfunction rand_(n) {\n  var abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';\n  var out = '';\n  for (var i = 0; i < n; i++) out += abc.charAt(Math.floor(Math.random() * abc.length));\n  return out;\n}\n\nfunction devices_() { return rows_(T_DEV); }\n\nfunction findDevice_(id) {\n  var r = devices_();\n  for (var i = 0; i < r.length; i++) if (String(r[i][0]) === String(id)) return { row: i, v: r[i] };\n  return null;\n}\n\nfunction auth_(req) {\n  if (!req.device || !req.key) return null;\n  var d = findDevice_(req.device);\n  if (!d) return null;\n  if (String(d.v[4] || '') !== '') return null;             // ملغي\n  if (sha_(req.key) !== String(d.v[2] || '')) return null;  // بصمة مش مطابقة\n  return { deviceId: String(d.v[0]), label: String(d.v[1] || ''), isAdmin: d.row === 0, ai: String(d.v[5] || '') === '1' };\n}\n\nfunction students_() {\n  var r = rows_(T_STU);\n  var map = {};\n  for (var i = 0; i < r.length; i++) {\n    if (!r[i][0]) continue;\n    map[String(r[i][0])] = { row: i + 2, json: String(r[i][1] || ''), t: Number(r[i][2] || 0), rev: Number(r[i][3] || 0), del: String(r[i][5] || '') };\n  }\n  return map;\n}\n\n/* ------------------------------------------------------------------- actions */\n\nfunction handle_(req) {\n  /* المساعد الذكي بيتكلم مع جوجل وممكن ياخد ٣٠ ثانية، فمش بنمسك القفل بتاع\n     المزامنة وهو شغال — وإلا باقي الأجهزة كانت هتستنى. */\n  var aiAction = String(req.action || '');\n  if (aiAction === 'aiStatus') return aiStatus_(req);\n  if (aiAction === 'aiKey') return aiSetKey_(req);\n  if (aiAction === 'aiRead') return aiRead_(req);\n  if (aiAction === 'aiGrant') return aiGrant_(req);\n  if (aiAction === 'aiPlan') return aiPlan_(req);\n\n  setup_();\n  var lock = LockService.getScriptLock();\n  lock.waitLock(20000);\n  try {\n    var a = String(req.action || '');\n    if (a === 'hello') return hello_();\n    if (a === 'enroll') return enroll_(req);\n    if (a === 'invite') return invite_(req);\n    if (a === 'devices') return devicesAction_(req);\n    if (a === 'revoke') return revoke_(req);\n    if (a === 'sync') return sync_(req);\n    if (a === 'push') return push_(req);\n    return { ok: false, error: 'unknown_action' };\n  } finally {\n    lock.releaseLock();\n  }\n}\n\nfunction hello_() {\n  return { ok: true, schema: SCHEMA, gw: GW_VER, hasVault: devices_().length > 0, rev: Number(metaGet_('rev', 0)), store: sheetUrl() };\n}\n\nfunction enroll_(req) {\n  var label = String(req.label || '').slice(0, 40) || 'جهاز';\n  var verifier = String(req.verifier || '');\n  if (!/^[0-9a-f]{64}$/.test(verifier)) return { ok: false, error: 'bad_verifier' };\n  var devs = devices_();\n\n  if (devs.length === 0) {\n    if (!req.bootstrap) return { ok: false, error: 'vault_missing' };\n    var id0 = 'dev-' + rand_(10);\n    sheet_(T_DEV).appendRow([id0, label, verifier, new Date().toISOString(), '']);\n    return { ok: true, deviceId: id0, admin: true };\n  }\n\n  var code = String(req.invite || '').toUpperCase().replace(/[^A-Z0-9]/g, '');\n  if (!code) return { ok: false, error: 'invite_required' };\n  var ch = sha_(code);\n  var inv = rows_(T_INV);\n  var found = -1;\n  for (var i = 0; i < inv.length; i++) {\n    if (String(inv[i][0]) === ch && String(inv[i][2] || '') === '') { found = i; break; }\n  }\n  if (found < 0) return { ok: false, error: 'invite_invalid' };\n  var made = new Date(String(inv[found][1])).getTime();\n  if (isFinite(made) && Date.now() - made > 30 * 60 * 1000) return { ok: false, error: 'invite_expired' };\n\n  var id = 'dev-' + rand_(10);\n  sheet_(T_DEV).appendRow([id, label, verifier, new Date().toISOString(), '']);\n  sheet_(T_INV).getRange(found + 2, 3).setValue(new Date().toISOString());\n  return { ok: true, deviceId: id, admin: false };\n}\n\nfunction invite_(req) {\n  var me = auth_(req);\n  if (!me || !me.isAdmin) return { ok: false, error: 'not_admin' };\n  var code = rand_(6);\n  sheet_(T_INV).appendRow([sha_(code), new Date().toISOString(), '']);\n  return { ok: true, code: code, minutes: 30 };\n}\n\nfunction devicesAction_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  if (!me.isAdmin) return { ok: false, error: 'not_admin' };\n  var r = devices_();\n  var out = [];\n  for (var i = 0; i < r.length; i++) {\n    out.push({ id: String(r[i][0]), label: String(r[i][1] || ''), created: String(r[i][3] || ''), revoked: String(r[i][4] || '') !== '', me: String(r[i][0]) === me.deviceId, ai: String(r[i][5] || '') === '1' });\n  }\n  return { ok: true, devices: out };\n}\n\nfunction revoke_(req) {\n  var me = auth_(req);\n  if (!me || !me.isAdmin) return { ok: false, error: 'not_admin' };\n  var d = findDevice_(req.id);\n  if (!d) return { ok: false, error: 'not_found' };\n  if (String(d.v[0]) === me.deviceId) return { ok: false, error: 'cannot_revoke_self' };\n  sheet_(T_DEV).getRange(d.row + 2, 5).setValue(new Date().toISOString());\n  return { ok: true };\n}\n\nfunction sync_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  var since = Number(req.since || 0);\n  var local = req.local || [];\n  var server = students_();\n  var rev = Number(metaGet_('rev', 0));\n  var need = [], rejects = [], seen = {};\n\n  for (var i = 0; i < local.length; i++) {\n    var L = local[i], sid = String(L.sid || '');\n    if (!sid) continue;\n    seen[sid] = 1;\n    var S = server[sid];\n    if (!S) { need.push(sid); continue; }\n    if (Number(L.t || 0) > S.t) need.push(sid);\n    else if (Number(L.t || 0) < S.t) { /* هنجيبه في pull */ }\n    else if (String(L.h || '') !== sha_(S.json)) rejects.push({ sid: sid, t: S.t });\n  }\n\n  var want = {};\n  (req.want || []).forEach(function (sid) { want[String(sid)] = 1; });\n\n  var pull = [];\n  for (var sid2 in server) {\n    if (!server.hasOwnProperty(sid2)) continue;\n    if (server[sid2].rev > since || want[sid2]) {\n      pull.push({ sid: sid2, json: server[sid2].json, t: server[sid2].t, del: server[sid2].del || '' });\n    }\n  }\n  /* العدد اللي بيتعرض = طلبة حقيقيين: من غير المحذوفين ومن غير الصفوف المكررة */\n  var seenFp = {}, live = 0;\n  for (var k2 in server) {\n    if (!server.hasOwnProperty(k2)) continue;\n    if (server[k2].del) continue;\n    var f2 = fpOf_(server[k2].json) || server[k2].json;\n    if (seenFp[f2]) continue;\n    seenFp[f2] = 1;\n    live++;\n  }\n  return { ok: true, rev: rev, need: need, rejects: rejects, pull: pull, serverCount: live, serverRows: Object.keys(server).length };\n}\n\n/* بصمة الطالب من بياناته، عشان نعرف إن الصفين لنفس الشخص حتى لو المعرف اتغير */\nfunction fpOf_(json) {\n  try {\n    var a = JSON.parse(json);\n    return JSON.stringify([a[1], a[2], a[15], a[9], a[4], a[3], a[14], a[5]]);\n  } catch (e) { return ''; }\n}\n\nfunction push_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  var rows = req.rows || [];\n  if (rows.length > 400) return { ok: false, error: 'too_many' };\n  var server = students_();\n  var sh = sheet_(T_STU);\n  var applied = 0, rejects = [];\n  for (var i = 0; i < rows.length; i++) {\n    var r = rows[i], sid = String(r.sid || '');\n    if (!sid) continue;\n    var t = Number(r.t || 0);\n    var S = server[sid];\n    if (!S) {\n      /* نفس الطالب ممكن يوصل بمعرف جديد (التطبيق بيعمل sid بنفسه).\n         لو المحتوى مطابق لصف موجود، بنحدّث صفه بدل ما نضيف صف تاني. */\n      var want = fpOf_(String(r.json || ''));\n      for (var k in server) {\n        if (!server.hasOwnProperty(k)) continue;\n        if (want && fpOf_(server[k].json) === want) { S = server[k]; break; }\n      }\n    }\n    if (S && S.t > t) { rejects.push({ sid: sid, t: S.t }); continue; }\n    var rev = nextRev_();\n    if (S) sh.getRange(S.row, 1, 1, 6).setValues([[sid, String(r.json || ''), t, rev, me.deviceId, String(r.del || '')]]);\n    else sh.appendRow([sid, String(r.json || ''), t, rev, me.deviceId, String(r.del || '')]);\n    applied++;\n  }\n  return { ok: true, rev: Number(metaGet_('rev', 0)), applied: applied, rejects: rejects };\n}\n\n/* ============================================================================\n   المساعد الذكي — قراءة صور الكشوف وتحويلها لجدول\n   ----------------------------------------------------------------------------\n   المفتاح بيتخزن في خصائص السكربت (Script Properties) على سيرفر محمد،\n   ومش بيرجع للصفحة ولا بيتكتب في الكود. الصفحة بتبعت الصورة هنا، وهنا بس\n   بنكلم جوجل.\n   ========================================================================== */\n\nvar AI_BASE = 'https://generativelanguage.googleapis.com/v1beta';\nvar AI_MAX_PER_DAY = 40;\nvar AI_DEFAULT_MODEL = 'gemini-3.1-flash-lite';\n/* الترتيب اللي بنجرب بيه لما الموديل الأساسي يبقى مشغول أو حصته خلصت.\n   اللي اتجرب ٢٢/١٢ وردّ فعلًا: 3.1-flash-lite و 3.5-flash-lite و flash-lite-latest و 3-flash-preview. */\nvar AI_CHAIN = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3-flash-preview', 'gemini-flash-latest'];\nvar AI_DEFAULT_MODELS = AI_CHAIN.slice();\n\nfunction aiProps_() { return PropertiesService.getScriptProperties(); }\nfunction aiKey_() { return String(aiProps_().getProperty('AI_KEY') || ''); }\nfunction aiModel_() { return String(aiProps_().getProperty('AI_MODEL') || AI_DEFAULT_MODEL); }\nfunction aiDay_() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd'); }\nfunction aiUsed_() { return Number(aiProps_().getProperty('AI_USED_' + aiDay_()) || 0); }\nfunction aiBump_() { aiProps_().setProperty('AI_USED_' + aiDay_(), String(aiUsed_() + 1)); }\n\n/* قايمة الموديلات من جوجل. بترجع null لو الشبكة/المفتاح مش سامحين. */\nfunction aiListModels_(key) {\n  var res;\n  try {\n    res = UrlFetchApp.fetch(AI_BASE + '/models?pageSize=200', {\n      method: 'get',\n      headers: { 'x-goog-api-key': key },\n      muteHttpExceptions: true\n    });\n  } catch (e) {\n    return { error: 'no_perm' };\n  }\n  var code = res.getResponseCode();\n  if (code !== 200) return { error: code };\n  var j = {};\n  try { j = JSON.parse(res.getContentText() || '{}'); } catch (e) { return { error: code }; }\n  return { models: j.models || [] };\n}\n\n/* بنختار أسرع موديل فلاش متاح: أعلى رقم إصدار، ومن غير image/tts/live/preview */\nfunction aiPickModel_(models) {\n  var best = '', bestV = -1;\n  for (var i = 0; i < models.length; i++) {\n    var name = String((models[i] && models[i].name) || '').replace(/^models\\//, '');\n    if (!name) continue;\n    var methods = models[i].supportedGenerationMethods || models[i].supportedActions || [];\n    if (methods.length && methods.indexOf('generateContent') < 0 && methods.indexOf('interactions.create') < 0) continue;\n    if (!/^gemini-[0-9.]+-flash$/.test(name)) continue;\n    var v = parseFloat(name.slice(7, name.length - 6));\n    if (isFinite(v) && v > bestV) { bestV = v; best = name; }\n  }\n  if (best) return best;\n  for (var k = 0; k < models.length; k++) {\n    var n2 = String((models[k] && models[k].name) || '').replace(/^models\\//, '');\n    if (/flash/.test(n2) && !/image|tts|live|transcribe|omni|nano|preview/.test(n2)) return n2;\n  }\n  return '';\n}\n\nfunction aiPrompt_(mode) {\n  if (mode === 'grades') {\n    return [\n      'انت بتقرأ صورة كشف درجات مكتوب بخط اليد لمدرس رياضيات مصري.',\n      'اكتب النتيجة سطور بس، سطر لكل طالب، ومفيش أي كلام تاني قبل أو بعد، ولا ماركداون ولا ترقيم.',\n      'كل سطر بالشكل ده بالظبط: كود | درجة الواجب | درجة امتحان الحصة',\n      'قواعد:',\n      '- الكود أرقام إنجليزي بس.',\n      '- الدرجة تتكتب كده 18/20 (الدرجة اللي كتبها / الدرجة النهائية). لو الدرجة النهائية مش مكتوبة اكتب الرقم لوحده.',\n      '- لو الطالب محلش الواجب اكتب - (شرطة). ولو مش ممتحن اكتب لم يمتحن.',\n      '- ممنوع تخمن أي رقم. لو مش قادر تقرأ الدرجة سيب الخانة فاضية بين العلامتين.',\n      '- لو فوق الجدول مكتوب اسم مجموعة أو صف، اكتبه في أول سطر كده: مجموعة | الاسم',\n      '- لو في سطر مش قادر تفهمه، اكتبه كده: ؟ | النص اللي شفته',\n      'ممنوع أي شرح أو تعليق.'\n    ].join('\\n');\n  }\n  return [\n    'انت بتقرأ صورة ورقة بيانات طلبة مكتوبة بخط اليد لمدرس رياضيات مصري.',\n    'اكتب النتيجة سطور بس، سطر لكل طالب، ومفيش أي كلام تاني قبل أو بعد، ولا ماركداون ولا ترقيم.',\n    'كل سطر بالشكل ده بالظبط وبالترتيب: كود | اسم الطالب | تليفون الطالب | تليفون ولي الأمر | المجموعة | ميعاد المجموعة',\n    'قواعد:',\n    '- الكود أرقام إنجليزي بس.',\n    '- التليفونات أرقام إنجليزي بس، من غير مسافات ولا شرطات.',\n    '- الأسماء زي ما هي مكتوبة بالعربي، من غير تصحيح إملائي.',\n    '- لو خانة مش موجودة أو مش مقروءة سيبها فاضية بين العلامتين.',\n    '- ممنوع تخمن أي حرف أو رقم. لو مش متأكد سيب الخانة فاضية.',\n    '- لو فوق الجدول مكتوب اسم الصف، اكتبه في أول سطر كده: صف | اسم الصف',\n    '- ولو مكتوب اسم مجموعة، اكتبه في سطر كده: مجموعة | اسم المجموعة',\n    '- لو في سطر مش قادر تفهمه، اكتبه كده: ؟ | النص اللي شفته',\n    'ممنوع أي شرح أو تعليق.'\n  ].join('\\n');\n}\n\n/* نداء جوجل. بيرجع { ok, text, model } أو { ok:false, error } */\nfunction aiCall_(key, model, mode, data, mime) {\n  var body = {\n    model: model,\n    store: false,\n    system_instruction: 'انت مساعد بيدوّن بيانات من صور كشوف. بتكتب سطور بس بالشكل المطلوب، ومبتخمنش أبدًا.',\n    input: [\n      { type: 'text', text: aiPrompt_(mode) },\n      { type: 'image', data: data, mime_type: mime }\n    ],\n    generation_config: { thinking_level: 'low' }\n  };\n  var res;\n  try {\n    res = UrlFetchApp.fetch(AI_BASE + '/interactions', {\n      method: 'post',\n      contentType: 'application/json',\n      headers: { 'x-goog-api-key': key },\n      payload: JSON.stringify(body),\n      muteHttpExceptions: true\n    });\n  } catch (e) {\n    var em = String((e && e.message) || e || '');\n    if (em.indexOf('script.external_request') >= 0 || em.indexOf('UrlFetchApp') >= 0) {\n      return { ok: false, error: 'no_perm' };\n    }\n    return { ok: false, error: 'google_unreachable' };\n  }\n  var code = res.getResponseCode();\n  var txt = res.getContentText() || '';\n  if (code === 404) return { ok: false, error: 'model_missing' };\n  if (code === 401 || code === 403) return { ok: false, error: 'key_rejected' };\n  if (code === 429) return { ok: false, error: 'quota' };\n  if (code < 200 || code >= 300) {\n    return { ok: false, error: 'google_error', code: code, detail: txt.slice(0, 300) };\n  }\n  var j = {};\n  try { j = JSON.parse(txt); } catch (e) { return { ok: false, error: 'bad_json' }; }\n  if (j.status === 'failed') return { ok: false, error: 'model_failed', detail: String(j.error || '').slice(0, 200) };\n  var out = '';\n  var steps = j.steps || [];\n  for (var i = 0; i < steps.length; i++) {\n    var st = steps[i] || {};\n    if (String(st.type) === 'thought') continue;\n    var c = st.content || [];\n    for (var k = 0; k < c.length; k++) {\n      var part = c[k] || {};\n      var pt = String(part.type || 'text');\n      if (pt !== 'text') continue;\n      out += String(part.text || '');\n    }\n  }\n  if (!out && j.candidates) {\n    for (var c2 = 0; c2 < j.candidates.length; c2++) {\n      var parts = (j.candidates[c2].content || {}).parts || [];\n      for (var p = 0; p < parts.length; p++) out += String(parts[p].text || '');\n    }\n  }\n  out = String(out).trim();\n  if (!out) return { ok: false, error: 'empty' };\n  return { ok: true, text: out, model: model };\n}\n\n/* مين مسموح له يستخدم الذكاء الاصطناعي: المالك، أو جهاز المالك فعّله له */\nfunction aiAllowed_(me) { return !!(me && (me.isAdmin || me.ai)); }\n\nfunction aiGrant_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  if (!me.isAdmin) return { ok: false, error: 'not_admin' };\n  var d = findDevice_(req.id);\n  if (!d) return { ok: false, error: 'not_found' };\n  if (String(d.v[0]) === me.deviceId) return { ok: false, error: 'owner_always' };\n  var on = req.on === true || req.on === 'true' || req.on === 1;\n  sheet_(T_DEV).getRange(d.row + 2, 6).setValue(on ? '1' : '');\n  return { ok: true, id: String(d.v[0]), ai: on };\n}\n\n/* كلام حر -> أمر على المنصة. بيرجع JSON للصفحة تراجعه وتستأذن. */\nfunction aiPlan_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  if (!aiAllowed_(me)) return { ok: false, error: 'no_ai_access' };\n  var key = aiKey_();\n  if (!key) return { ok: false, error: 'no_key' };\n  var used = aiUsed_();\n  if (used >= AI_MAX_PER_DAY) return { ok: false, error: 'daily_limit', limit: AI_MAX_PER_DAY };\n  var text = String(req.text || '').slice(0, 500).trim();\n  if (!text) return { ok: false, error: 'empty' };\n  var out = aiPlanCall_(key, aiModel_(), text, req.hint || {});\n  /* الموديل مشغول أو حصته خلصت؟ نجرب اللي بعده قبل ما نقول «مش فاهم» */\n  if (out.error === 'quota' || (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500))) {\n    out = aiPlanBusy_(key, text, req.hint || {}, out);\n  }\n  if (out.error === 'model_missing') {\n    var list = aiListModels_(key);\n    if (!list.error) {\n      var pick = aiPickModel_(list.models);\n      if (pick) {\n        aiProps_().setProperty('AI_MODEL', pick);\n        out = aiPlanCall_(key, pick, text, req.hint || {});\n      }\n    }\n  }\n  if (!out.ok) return out;\n  aiBump_();\n  return { ok: true, model: out.model, action: out.action, used: aiUsed_(), limit: AI_MAX_PER_DAY };\n}\n\nfunction aiPlanCall_(key, model, text, hint) {\n  var groups = (hint.groups || []).slice(0, 40).join(' | ');\n  var prompt = [\n    'انت بتحوّل كلام مدرس رياضيات مصري (عامية) لأمر على منصة تسجيل طلبة.',\n    'رجّع JSON بس، من غير أي كلام قبله أو بعده، بالشكل ده بالظبط:',\n    '{\"action\":\"add|grades|lookup|read|none\",\"code\":\"\",\"name\":\"\",\"phone\":\"\",\"parent\":\"\",\"group\":\"\",\"grade\":\"\",\"hw\":\"\",\"exam\":\"\"}',\n    'المعاني:',\n    '- add: إضافة طالب جديد. املأ name و code و group و phone و parent لو اتقالوا.',\n    '- grades: تسجيل درجات طالب موجود. املأ code و group و hw و exam (كل درجة زي \"18/20\").',\n    '- lookup: سؤال عن صاحب كود. املأ code و group.',\n    '- read: طلب معلومات أو بيانات عن طالب معيّن (بصوت عالي). املأ code لو اتقال، أو name لو الطالب اتسمى.',\n    '- lookup: سؤال «الكود ده بتاع مين» أو «مين صاحب الرقم ده». املأ code.',\n    '- none: الكلام مش أمر على المنصة.',\n    'أمثلة:',\n    '- «هات لي المعلومات عن الطالب أحمد» / «قولي بيانات أحمد» / «عايز أعرف حاجة عن أحمد» = read + name.',\n    '- «أحمد جاب ١٨ في الواجب» = grades + name + hw.',\n    '- «الكود ٢٠٥ ده بتاع مين» = lookup + code.',\n    '- «ضيف طالب اسمه كريم» = add + name.',\n    'لو الطالب اتسمى بالاسم بس: حط الاسم في name وسيب code فاضي — متخمنش كود.',\n    'grade: \"1\" أو \"2\" أو \"3\" لو الصف اتقال (الأول/الثاني/الثالث الإعدادي).',\n    'المجموعات الموجودة: ' + (groups || '(مفيش)'),\n    'قواعد: متخمنش اسم أو رقم مش متقال. لو الكلام مش واضح رجّع none.',\n    'كلام المدرس: \"' + text + '\"'\n  ].join('\\n');\n  var body = {\n    model: model,\n    store: false,\n    system_instruction: 'انت بتحول كلام لمخطط JSON بس. مفيش شرح.',\n    input: [{ type: 'text', text: prompt }],\n    generation_config: { thinking_level: 'low' }\n  };\n  var res;\n  try {\n    res = UrlFetchApp.fetch(AI_BASE + '/interactions', {\n      method: 'post', contentType: 'application/json',\n      headers: { 'x-goog-api-key': key }, payload: JSON.stringify(body), muteHttpExceptions: true\n    });\n  } catch (e) { return { ok: false, error: 'google_unreachable' }; }\n  var code = res.getResponseCode();\n  if (code === 404) return { ok: false, error: 'model_missing' };\n  if (code === 401 || code === 403) return { ok: false, error: 'key_rejected' };\n  if (code === 429) return { ok: false, error: 'quota' };\n  if (code < 200 || code >= 300) return { ok: false, error: 'google_error', code: code };\n  var j = {};\n  try { j = JSON.parse(res.getContentText() || '{}'); } catch (e) { return { ok: false, error: 'bad_json' }; }\n  var raw = '';\n  var steps = j.steps || [];\n  for (var i = 0; i < steps.length; i++) {\n    if (String(steps[i] && steps[i].type) !== 'model_output') continue;\n    var c = steps[i].content || [];\n    for (var k = 0; k < c.length; k++) if (String(c[k] && c[k].type) === 'text') raw += String(c[k].text || '');\n  }\n  raw = String(raw).replace(/```json/gi, '').replace(/```/g, '').trim();\n  var a = null;\n  try { a = JSON.parse(raw); } catch (e) {\n    var m = /\\{[\\s\\S]*\\}/.exec(raw);\n    if (m) { try { a = JSON.parse(m[0]); } catch (e2) { a = null; } }\n  }\n  if (!a || typeof a !== 'object') return { ok: false, error: 'bad_plan' };\n  return { ok: true, model: model, action: a };\n}\n\nfunction aiStatus_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  return {\n    ok: true,\n    hasKey: !!aiKey_(),\n    model: aiKey_() ? aiModel_() : '',\n    used: aiUsed_(),\n    limit: AI_MAX_PER_DAY,\n    admin: !!me.isAdmin,\n    ai: aiAllowed_(me)\n  };\n}\n\nfunction aiSetKey_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  if (!me.isAdmin) return { ok: false, error: 'not_admin' };\n  var k = String(req.apiKey || '').replace(/\\s+/g, '');\n  if (!k) {\n    aiProps_().deleteProperty('AI_KEY');\n    aiProps_().deleteProperty('AI_MODEL');\n    return { ok: true, hasKey: false };\n  }\n  if (k.length < 20 || k.length > 200 || !/^[A-Za-z0-9_\\-]+$/.test(k)) return { ok: false, error: 'bad_key' };\n  var list = aiListModels_(k);\n  if (list.error) {\n    if (list.error === 400 || list.error === 401 || list.error === 403) return { ok: false, error: 'key_rejected' };\n    return { ok: false, error: 'google_unreachable', code: list.error };\n  }\n  var pick = aiPickModel_(list.models) || AI_DEFAULT_MODEL;\n  aiProps_().setProperty('AI_KEY', k);\n  aiProps_().setProperty('AI_MODEL', pick);\n  return { ok: true, hasKey: true, model: pick };\n}\n\n/* لو جوجل قالت «مشغول» بنجرب موديل تاني بدل ما نقول للمدرس فشل */\nfunction aiCallBusy_(key, mode, data, mime, first) {\n  var list = AI_CHAIN;\n  var out = first;\n  for (var i = 0; i < list.length; i++) {\n    var m = String(list[i] || '');\n    if (!m || m === aiModel_()) continue;\n    out = aiCall_(key, m, mode, data, mime);\n    if (out.ok) { aiProps_().setProperty('AI_MODEL', m); return out; }\n    if (out.error === 'model_missing' || out.error === 'quota') continue;\n    if (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500)) continue;\n    return out;\n  }\n  return out;\n}\n\n/* نفس فكرة aiCallBusy_ بس لكلام حر (aiPlan) */\nfunction aiPlanBusy_(key, text, hint, first) {\n  var list = AI_CHAIN;\n  var out = first;\n  for (var i = 0; i < list.length; i++) {\n    var m = String(list[i] || '');\n    if (!m || m === aiModel_()) continue;\n    out = aiPlanCall_(key, m, text, hint);\n    if (out.ok) { aiProps_().setProperty('AI_MODEL', m); return out; }\n    if (out.error === 'model_missing' || out.error === 'quota') continue;\n    if (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500)) continue;\n    return out;\n  }\n  return out;\n}\n\nfunction aiRead_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  if (!aiAllowed_(me)) return { ok: false, error: 'no_ai_access' };\n  var key = aiKey_();\n  if (!key) return { ok: false, error: 'no_key' };\n  var used = aiUsed_();\n  if (used >= AI_MAX_PER_DAY) return { ok: false, error: 'daily_limit', limit: AI_MAX_PER_DAY };\n  var mode = String(req.mode || 'students') === 'grades' ? 'grades' : 'students';\n  var data = String(req.image || '');\n  if (data.indexOf(',') >= 0 && data.indexOf('base64') >= 0) data = data.slice(data.indexOf(',') + 1);\n  if (data.length < 2000) return { ok: false, error: 'image_too_small' };\n  if (data.length > 9000000) return { ok: false, error: 'image_too_big' };\n  var mime = String(req.mime || 'image/jpeg');\n  if (!/^image\\/(jpeg|png|webp)$/.test(mime)) mime = 'image/jpeg';\n\n  var out = aiCall_(key, aiModel_(), mode, data, mime);\n  if (out.error === 'quota' || (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500))) {\n    out = aiCallBusy_(key, mode, data, mime, out);\n  }\n  if (out.error === 'model_missing') {\n    var list = aiListModels_(key);\n    if (!list.error) {\n      var pick = aiPickModel_(list.models);\n      if (pick) {\n        aiProps_().setProperty('AI_MODEL', pick);\n        out = aiCall_(key, pick, mode, data, mime);\n      }\n    }\n  }\n  if (!out.ok) return out;\n  aiBump_();\n  return { ok: true, model: out.model, text: out.text, used: aiUsed_(), limit: AI_MAX_PER_DAY };\n}\n";
+  var GATEWAY = "/**\n * منصة العمدة — بوابة المزامنة\n * ------------------------------------------------------------\n * الكود ده بيتحط في مشروع Apps Script مستقل (script.google.com) وبينشر كـ Web App.\n * الشيت بتاعه بيعمله بنفسه أول مرة — مش محتاج تعمل شيت ولا تفتح تطبيق Sheets.\n * بيبني كل التابات اللي محتاجها بنفسه أول مرة — مش محتاج تعمل تاب بيدك.\n *\n * قواعد الأمان:\n *  - مفيش أي مفتاح مكتوب هنا ولا في الشيت.\n *  - كل جهاز بيعمل مفتاحه بنفسه على الجهاز، والشيت بيخزن بصمة (SHA-256) بس.\n *  - إلغاء جهاز = تعليم صفه إنه ملغي، وباقي الأجهزة بتكمل عادي.\n */\n\nvar T_DEV = '_omda_devices';\nvar T_INV = '_omda_invites';\nvar T_STU = '_omda_students';\nvar T_META = '_omda_meta';\nvar SCHEMA = 1;\n/* رقم نسخة البوابة: الصفحة بتقارنه عشان تعرف إن السيرفر عنده المساعد الذكي */\nvar GW_VER = 'ai-2';\n\nfunction doPost(e) {\n  var res;\n  try {\n    var req = JSON.parse((e && e.postData && e.postData.contents) || '{}');\n    res = handle_(req);\n  } catch (err) {\n    res = { ok: false, error: 'bad_request' };\n  }\n  return ContentService.createTextOutput(JSON.stringify(res))\n    .setMimeType(ContentService.MimeType.JSON);\n}\n\nfunction doGet() {\n  return ContentService.createTextOutput(JSON.stringify({ ok: true, schema: SCHEMA, note: 'omda-gateway' }))\n    .setMimeType(ContentService.MimeType.JSON);\n}\n\n/* ------------------------------------------------------------------ helpers */\n\n/* الشيت بيتعمل من السكربت نفسه أول مرة، وبنحفظ رقمه في خصائص السكربت.\n   يعني مش محتاج تعمل شيت بيدك ولا تحتاج تطبيق Sheets على الموبايل. */\nfunction book_() {\n  var props = PropertiesService.getScriptProperties();\n  var id = props.getProperty('SHEET_ID');\n  if (!id) {\n    var ss = SpreadsheetApp.create('خزنة منصة العمدة');\n    props.setProperty('SHEET_ID', ss.getId());\n    return ss;\n  }\n  return SpreadsheetApp.openById(id);\n}\n\nfunction sheetUrl() {\n  try { return book_().getUrl(); } catch (e) { return ''; }\n}\n\nfunction sheet_(name, header) {\n  var b = book_();\n  var s = b.getSheetByName(name);\n  if (!s) {\n    s = b.insertSheet(name);\n    if (header && header.length) s.appendRow(header);\n    s.setFrozenRows(1);\n  } else if (header && s.getLastRow() === 0) {\n    s.appendRow(header);\n  }\n  return s;\n}\n\nfunction setup_() {\n  sheet_(T_DEV, ['deviceId', 'label', 'verifier', 'createdAt', 'revokedAt', 'ai']);\n  sheet_(T_INV, ['codeHash', 'createdAt', 'usedAt']);\n  sheet_(T_STU, ['sid', 'json', 't', 'rev', 'deviceId', 'deletedAt']);\n  sheet_(T_META, ['key', 'value']);\n}\n\nfunction rows_(name) {\n  var s = sheet_(name);\n  var last = s.getLastRow();\n  if (last < 2) return [];\n  return s.getRange(2, 1, last - 1, s.getLastColumn()).getValues();\n}\n\nfunction metaGet_(k, def) {\n  var r = rows_(T_META);\n  for (var i = 0; i < r.length; i++) if (String(r[i][0]) === k) return r[i][1];\n  return def;\n}\n\nfunction metaSet_(k, v) {\n  var s = sheet_(T_META);\n  var r = rows_(T_META);\n  for (var i = 0; i < r.length; i++) {\n    if (String(r[i][0]) === k) { s.getRange(i + 2, 2).setValue(v); return; }\n  }\n  s.appendRow([k, v]);\n}\n\nfunction nextRev_() {\n  var v = Number(metaGet_('rev', 0)) + 1;\n  metaSet_('rev', v);\n  return v;\n}\n\nfunction sha_(s) {\n  var d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s), Utilities.Charset.UTF_8);\n  var out = '';\n  for (var i = 0; i < d.length; i++) {\n    var b = (d[i] < 0 ? d[i] + 256 : d[i]).toString(16);\n    out += (b.length === 1 ? '0' : '') + b;\n  }\n  return out;\n}\n\nfunction rand_(n) {\n  var abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';\n  var out = '';\n  for (var i = 0; i < n; i++) out += abc.charAt(Math.floor(Math.random() * abc.length));\n  return out;\n}\n\nfunction devices_() { return rows_(T_DEV); }\n\nfunction findDevice_(id) {\n  var r = devices_();\n  for (var i = 0; i < r.length; i++) if (String(r[i][0]) === String(id)) return { row: i, v: r[i] };\n  return null;\n}\n\nfunction auth_(req) {\n  if (!req.device || !req.key) return null;\n  var d = findDevice_(req.device);\n  if (!d) return null;\n  if (String(d.v[4] || '') !== '') return null;             // ملغي\n  if (sha_(req.key) !== String(d.v[2] || '')) return null;  // بصمة مش مطابقة\n  return { deviceId: String(d.v[0]), label: String(d.v[1] || ''), isAdmin: d.row === 0, ai: String(d.v[5] || '') === '1' };\n}\n\nfunction students_() {\n  var r = rows_(T_STU);\n  var map = {};\n  for (var i = 0; i < r.length; i++) {\n    if (!r[i][0]) continue;\n    map[String(r[i][0])] = { row: i + 2, json: String(r[i][1] || ''), t: Number(r[i][2] || 0), rev: Number(r[i][3] || 0), del: String(r[i][5] || '') };\n  }\n  return map;\n}\n\n/* ------------------------------------------------------------------- actions */\n\nfunction handle_(req) {\n  /* المساعد الذكي بيتكلم مع جوجل وممكن ياخد ٣٠ ثانية، فمش بنمسك القفل بتاع\n     المزامنة وهو شغال — وإلا باقي الأجهزة كانت هتستنى. */\n  var aiAction = String(req.action || '');\n  if (aiAction === 'aiStatus') return aiStatus_(req);\n  if (aiAction === 'aiKey') return aiSetKey_(req);\n  if (aiAction === 'aiRead') return aiRead_(req);\n  if (aiAction === 'aiGrant') return aiGrant_(req);\n  if (aiAction === 'aiPlan') return aiPlan_(req);\n\n  setup_();\n  var lock = LockService.getScriptLock();\n  lock.waitLock(20000);\n  try {\n    var a = String(req.action || '');\n    if (a === 'hello') return hello_();\n    if (a === 'enroll') return enroll_(req);\n    if (a === 'invite') return invite_(req);\n    if (a === 'devices') return devicesAction_(req);\n    if (a === 'revoke') return revoke_(req);\n    if (a === 'sync') return sync_(req);\n    if (a === 'push') return push_(req);\n    return { ok: false, error: 'unknown_action' };\n  } finally {\n    lock.releaseLock();\n  }\n}\n\nfunction hello_() {\n  return { ok: true, schema: SCHEMA, gw: GW_VER, hasVault: devices_().length > 0, rev: Number(metaGet_('rev', 0)), store: sheetUrl() };\n}\n\nfunction enroll_(req) {\n  var label = String(req.label || '').slice(0, 40) || 'جهاز';\n  var verifier = String(req.verifier || '');\n  if (!/^[0-9a-f]{64}$/.test(verifier)) return { ok: false, error: 'bad_verifier' };\n  var devs = devices_();\n\n  if (devs.length === 0) {\n    if (!req.bootstrap) return { ok: false, error: 'vault_missing' };\n    var id0 = 'dev-' + rand_(10);\n    sheet_(T_DEV).appendRow([id0, label, verifier, new Date().toISOString(), '']);\n    return { ok: true, deviceId: id0, admin: true };\n  }\n\n  var code = String(req.invite || '').toUpperCase().replace(/[^A-Z0-9]/g, '');\n  if (!code) return { ok: false, error: 'invite_required' };\n  var ch = sha_(code);\n  var inv = rows_(T_INV);\n  var found = -1;\n  for (var i = 0; i < inv.length; i++) {\n    if (String(inv[i][0]) === ch && String(inv[i][2] || '') === '') { found = i; break; }\n  }\n  if (found < 0) return { ok: false, error: 'invite_invalid' };\n  var made = new Date(String(inv[found][1])).getTime();\n  if (isFinite(made) && Date.now() - made > 30 * 60 * 1000) return { ok: false, error: 'invite_expired' };\n\n  var id = 'dev-' + rand_(10);\n  sheet_(T_DEV).appendRow([id, label, verifier, new Date().toISOString(), '']);\n  sheet_(T_INV).getRange(found + 2, 3).setValue(new Date().toISOString());\n  return { ok: true, deviceId: id, admin: false };\n}\n\nfunction invite_(req) {\n  var me = auth_(req);\n  if (!me || !me.isAdmin) return { ok: false, error: 'not_admin' };\n  var code = rand_(6);\n  sheet_(T_INV).appendRow([sha_(code), new Date().toISOString(), '']);\n  return { ok: true, code: code, minutes: 30 };\n}\n\nfunction devicesAction_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  if (!me.isAdmin) return { ok: false, error: 'not_admin' };\n  var r = devices_();\n  var out = [];\n  for (var i = 0; i < r.length; i++) {\n    out.push({ id: String(r[i][0]), label: String(r[i][1] || ''), created: String(r[i][3] || ''), revoked: String(r[i][4] || '') !== '', me: String(r[i][0]) === me.deviceId, ai: String(r[i][5] || '') === '1' });\n  }\n  return { ok: true, devices: out };\n}\n\nfunction revoke_(req) {\n  var me = auth_(req);\n  if (!me || !me.isAdmin) return { ok: false, error: 'not_admin' };\n  var d = findDevice_(req.id);\n  if (!d) return { ok: false, error: 'not_found' };\n  if (String(d.v[0]) === me.deviceId) return { ok: false, error: 'cannot_revoke_self' };\n  sheet_(T_DEV).getRange(d.row + 2, 5).setValue(new Date().toISOString());\n  return { ok: true };\n}\n\nfunction sync_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  var since = Number(req.since || 0);\n  var local = req.local || [];\n  var server = students_();\n  var rev = Number(metaGet_('rev', 0));\n  var need = [], rejects = [], seen = {};\n\n  for (var i = 0; i < local.length; i++) {\n    var L = local[i], sid = String(L.sid || '');\n    if (!sid) continue;\n    seen[sid] = 1;\n    var S = server[sid];\n    if (!S) { need.push(sid); continue; }\n    if (Number(L.t || 0) > S.t) need.push(sid);\n    else if (Number(L.t || 0) < S.t) { /* هنجيبه في pull */ }\n    else if (String(L.h || '') !== sha_(S.json)) rejects.push({ sid: sid, t: S.t });\n  }\n\n  var want = {};\n  (req.want || []).forEach(function (sid) { want[String(sid)] = 1; });\n\n  var pull = [];\n  for (var sid2 in server) {\n    if (!server.hasOwnProperty(sid2)) continue;\n    if (server[sid2].rev > since || want[sid2]) {\n      pull.push({ sid: sid2, json: server[sid2].json, t: server[sid2].t, del: server[sid2].del || '' });\n    }\n  }\n  /* العدد اللي بيتعرض = طلبة حقيقيين: من غير المحذوفين ومن غير الصفوف المكررة */\n  var seenFp = {}, live = 0;\n  for (var k2 in server) {\n    if (!server.hasOwnProperty(k2)) continue;\n    if (server[k2].del) continue;\n    var f2 = fpOf_(server[k2].json) || server[k2].json;\n    if (seenFp[f2]) continue;\n    seenFp[f2] = 1;\n    live++;\n  }\n  return { ok: true, rev: rev, need: need, rejects: rejects, pull: pull, serverCount: live, serverRows: Object.keys(server).length };\n}\n\n/* بصمة الطالب من بياناته، عشان نعرف إن الصفين لنفس الشخص حتى لو المعرف اتغير */\nfunction fpOf_(json) {\n  try {\n    var a = JSON.parse(json);\n    return JSON.stringify([a[1], a[2], a[15], a[9], a[4], a[3], a[14], a[5]]);\n  } catch (e) { return ''; }\n}\n\nfunction push_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  var rows = req.rows || [];\n  if (rows.length > 400) return { ok: false, error: 'too_many' };\n  var server = students_();\n  var sh = sheet_(T_STU);\n  var applied = 0, rejects = [];\n  for (var i = 0; i < rows.length; i++) {\n    var r = rows[i], sid = String(r.sid || '');\n    if (!sid) continue;\n    var t = Number(r.t || 0);\n    var S = server[sid];\n    if (!S) {\n      /* نفس الطالب ممكن يوصل بمعرف جديد (التطبيق بيعمل sid بنفسه).\n         لو المحتوى مطابق لصف موجود، بنحدّث صفه بدل ما نضيف صف تاني. */\n      var want = fpOf_(String(r.json || ''));\n      for (var k in server) {\n        if (!server.hasOwnProperty(k)) continue;\n        if (want && fpOf_(server[k].json) === want) { S = server[k]; break; }\n      }\n    }\n    if (S && S.t > t) { rejects.push({ sid: sid, t: S.t }); continue; }\n    var rev = nextRev_();\n    if (S) sh.getRange(S.row, 1, 1, 6).setValues([[sid, String(r.json || ''), t, rev, me.deviceId, String(r.del || '')]]);\n    else sh.appendRow([sid, String(r.json || ''), t, rev, me.deviceId, String(r.del || '')]);\n    applied++;\n  }\n  return { ok: true, rev: Number(metaGet_('rev', 0)), applied: applied, rejects: rejects };\n}\n\n/* ============================================================================\n   المساعد الذكي — قراءة صور الكشوف وتحويلها لجدول\n   ----------------------------------------------------------------------------\n   المفتاح بيتخزن في خصائص السكربت (Script Properties) على سيرفر محمد،\n   ومش بيرجع للصفحة ولا بيتكتب في الكود. الصفحة بتبعت الصورة هنا، وهنا بس\n   بنكلم جوجل.\n   ========================================================================== */\n\nvar AI_BASE = 'https://generativelanguage.googleapis.com/v1beta';\nvar AI_MAX_PER_DAY = 40;\nvar AI_DEFAULT_MODEL = 'gemini-3.1-flash-lite';\n/* الترتيب اللي بنجرب بيه لما الموديل الأساسي يبقى مشغول أو حصته خلصت.\n   اللي اتجرب ٢٢/١٢ وردّ فعلًا: 3.1-flash-lite و 3.5-flash-lite و flash-lite-latest و 3-flash-preview. */\nvar AI_CHAIN = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3-flash-preview', 'gemini-flash-latest'];\nvar AI_DEFAULT_MODELS = AI_CHAIN.slice();\n\nfunction aiProps_() { return PropertiesService.getScriptProperties(); }\nfunction aiKey_() { return String(aiProps_().getProperty('AI_KEY') || ''); }\nfunction aiModel_() { return String(aiProps_().getProperty('AI_MODEL') || AI_DEFAULT_MODEL); }\nfunction aiDay_() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd'); }\nfunction aiUsed_() { return Number(aiProps_().getProperty('AI_USED_' + aiDay_()) || 0); }\nfunction aiBump_() { aiProps_().setProperty('AI_USED_' + aiDay_(), String(aiUsed_() + 1)); }\n\n/* قايمة الموديلات من جوجل. بترجع null لو الشبكة/المفتاح مش سامحين. */\nfunction aiListModels_(key) {\n  var res;\n  try {\n    res = UrlFetchApp.fetch(AI_BASE + '/models?pageSize=200', {\n      method: 'get',\n      headers: { 'x-goog-api-key': key },\n      muteHttpExceptions: true\n    });\n  } catch (e) {\n    return { error: 'no_perm' };\n  }\n  var code = res.getResponseCode();\n  if (code !== 200) return { error: code };\n  var j = {};\n  try { j = JSON.parse(res.getContentText() || '{}'); } catch (e) { return { error: code }; }\n  return { models: j.models || [] };\n}\n\n/* بنختار أسرع موديل فلاش متاح: أعلى رقم إصدار، ومن غير image/tts/live/preview */\nfunction aiPickModel_(models) {\n  var best = '', bestV = -1;\n  for (var i = 0; i < models.length; i++) {\n    var name = String((models[i] && models[i].name) || '').replace(/^models\\//, '');\n    if (!name) continue;\n    var methods = models[i].supportedGenerationMethods || models[i].supportedActions || [];\n    if (methods.length && methods.indexOf('generateContent') < 0 && methods.indexOf('interactions.create') < 0) continue;\n    if (!/^gemini-[0-9.]+-flash$/.test(name)) continue;\n    var v = parseFloat(name.slice(7, name.length - 6));\n    if (isFinite(v) && v > bestV) { bestV = v; best = name; }\n  }\n  if (best) return best;\n  for (var k = 0; k < models.length; k++) {\n    var n2 = String((models[k] && models[k].name) || '').replace(/^models\\//, '');\n    if (/flash/.test(n2) && !/image|tts|live|transcribe|omni|nano|preview/.test(n2)) return n2;\n  }\n  return '';\n}\n\nfunction aiPrompt_(mode) {\n  if (mode === 'grades') {\n    return [\n      'انت بتقرأ صورة كشف درجات مكتوب بخط اليد لمدرس رياضيات مصري.',\n      'اكتب النتيجة سطور بس، سطر لكل طالب، ومفيش أي كلام تاني قبل أو بعد، ولا ماركداون ولا ترقيم.',\n      'كل سطر بالشكل ده بالظبط: كود | درجة الواجب | درجة امتحان الحصة',\n      'قواعد:',\n      '- الكود أرقام إنجليزي بس.',\n      '- الدرجة تتكتب كده 18/20 (الدرجة اللي كتبها / الدرجة النهائية). لو الدرجة النهائية مش مكتوبة اكتب الرقم لوحده.',\n      '- لو الطالب محلش الواجب اكتب - (شرطة). ولو مش ممتحن اكتب لم يمتحن.',\n      '- ممنوع تخمن أي رقم. لو مش قادر تقرأ الدرجة سيب الخانة فاضية بين العلامتين.',\n      '- لو فوق الجدول مكتوب اسم مجموعة أو صف، اكتبه في أول سطر كده: مجموعة | الاسم',\n      '- لو في سطر مش قادر تفهمه، اكتبه كده: ؟ | النص اللي شفته',\n      'ممنوع أي شرح أو تعليق.'\n    ].join('\\n');\n  }\n  return [\n    'انت بتقرأ صورة ورقة بيانات طلبة مكتوبة بخط اليد لمدرس رياضيات مصري.',\n    'اكتب النتيجة سطور بس، سطر لكل طالب، ومفيش أي كلام تاني قبل أو بعد، ولا ماركداون ولا ترقيم.',\n    'كل سطر بالشكل ده بالظبط وبالترتيب: كود | اسم الطالب | تليفون الطالب | تليفون ولي الأمر | المجموعة | ميعاد المجموعة',\n    'قواعد:',\n    '- الكود أرقام إنجليزي بس.',\n    '- التليفونات أرقام إنجليزي بس، من غير مسافات ولا شرطات.',\n    '- الأسماء زي ما هي مكتوبة بالعربي، من غير تصحيح إملائي.',\n    '- لو خانة مش موجودة أو مش مقروءة سيبها فاضية بين العلامتين.',\n    '- ممنوع تخمن أي حرف أو رقم. لو مش متأكد سيب الخانة فاضية.',\n    '- لو فوق الجدول مكتوب اسم الصف، اكتبه في أول سطر كده: صف | اسم الصف',\n    '- ولو مكتوب اسم مجموعة، اكتبه في سطر كده: مجموعة | اسم المجموعة',\n    '- لو في سطر مش قادر تفهمه، اكتبه كده: ؟ | النص اللي شفته',\n    'ممنوع أي شرح أو تعليق.'\n  ].join('\\n');\n}\n\n/* نداء جوجل. بيرجع { ok, text, model } أو { ok:false, error } */\nfunction aiCall_(key, model, mode, data, mime) {\n  var body = {\n    model: model,\n    store: false,\n    system_instruction: 'انت مساعد بيدوّن بيانات من صور كشوف. بتكتب سطور بس بالشكل المطلوب، ومبتخمنش أبدًا.',\n    input: [\n      { type: 'text', text: aiPrompt_(mode) },\n      { type: 'image', data: data, mime_type: mime }\n    ],\n    generation_config: { thinking_level: 'low' }\n  };\n  var res;\n  try {\n    res = UrlFetchApp.fetch(AI_BASE + '/interactions', {\n      method: 'post',\n      contentType: 'application/json',\n      headers: { 'x-goog-api-key': key },\n      payload: JSON.stringify(body),\n      muteHttpExceptions: true\n    });\n  } catch (e) {\n    var em = String((e && e.message) || e || '');\n    if (em.indexOf('script.external_request') >= 0 || em.indexOf('UrlFetchApp') >= 0) {\n      return { ok: false, error: 'no_perm' };\n    }\n    return { ok: false, error: 'google_unreachable' };\n  }\n  var code = res.getResponseCode();\n  var txt = res.getContentText() || '';\n  if (code === 404) return { ok: false, error: 'model_missing' };\n  if (code === 401 || code === 403) return { ok: false, error: 'key_rejected' };\n  if (code === 429) return { ok: false, error: 'quota' };\n  if (code < 200 || code >= 300) {\n    return { ok: false, error: 'google_error', code: code, detail: txt.slice(0, 300) };\n  }\n  var j = {};\n  try { j = JSON.parse(txt); } catch (e) { return { ok: false, error: 'bad_json' }; }\n  if (j.status === 'failed') return { ok: false, error: 'model_failed', detail: String(j.error || '').slice(0, 200) };\n  var out = '';\n  var steps = j.steps || [];\n  for (var i = 0; i < steps.length; i++) {\n    var st = steps[i] || {};\n    if (String(st.type) === 'thought') continue;\n    var c = st.content || [];\n    for (var k = 0; k < c.length; k++) {\n      var part = c[k] || {};\n      var pt = String(part.type || 'text');\n      if (pt !== 'text') continue;\n      out += String(part.text || '');\n    }\n  }\n  if (!out && j.candidates) {\n    for (var c2 = 0; c2 < j.candidates.length; c2++) {\n      var parts = (j.candidates[c2].content || {}).parts || [];\n      for (var p = 0; p < parts.length; p++) out += String(parts[p].text || '');\n    }\n  }\n  out = String(out).trim();\n  if (!out) return { ok: false, error: 'empty' };\n  return { ok: true, text: out, model: model };\n}\n\n/* مين مسموح له يستخدم الذكاء الاصطناعي: المالك، أو جهاز المالك فعّله له */\nfunction aiAllowed_(me) { return !!(me && (me.isAdmin || me.ai)); }\n\nfunction aiGrant_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  if (!me.isAdmin) return { ok: false, error: 'not_admin' };\n  var d = findDevice_(req.id);\n  if (!d) return { ok: false, error: 'not_found' };\n  if (String(d.v[0]) === me.deviceId) return { ok: false, error: 'owner_always' };\n  var on = req.on === true || req.on === 'true' || req.on === 1;\n  sheet_(T_DEV).getRange(d.row + 2, 6).setValue(on ? '1' : '');\n  return { ok: true, id: String(d.v[0]), ai: on };\n}\n\n/* كلام حر -> أمر على المنصة. بيرجع JSON للصفحة تراجعه وتستأذن. */\nfunction aiPlan_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  if (!aiAllowed_(me)) return { ok: false, error: 'no_ai_access' };\n  var key = aiKey_();\n  if (!key) return { ok: false, error: 'no_key' };\n  var used = aiUsed_();\n  if (used >= AI_MAX_PER_DAY) return { ok: false, error: 'daily_limit', limit: AI_MAX_PER_DAY };\n  var text = String(req.text || '').slice(0, 500).trim();\n  if (!text) return { ok: false, error: 'empty' };\n  var out = aiPlanCall_(key, aiModel_(), text, req.hint || {});\n  /* الموديل مشغول أو حصته خلصت؟ نجرب اللي بعده قبل ما نقول «مش فاهم» */\n  if (out.error === 'quota' || (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500))) {\n    out = aiPlanBusy_(key, text, req.hint || {}, out);\n  }\n  if (out.error === 'model_missing') {\n    var list = aiListModels_(key);\n    if (!list.error) {\n      var pick = aiPickModel_(list.models);\n      if (pick) {\n        aiProps_().setProperty('AI_MODEL', pick);\n        out = aiPlanCall_(key, pick, text, req.hint || {});\n      }\n    }\n  }\n  if (!out.ok) return out;\n  aiBump_();\n  return { ok: true, model: out.model, action: out.action, used: aiUsed_(), limit: AI_MAX_PER_DAY };\n}\n\nfunction aiPlanCall_(key, model, text, hint) {\n  var groups = (hint.groups || []).slice(0, 40).join(' | ');\n  var prompt = [\n    'انت بتحوّل كلام مدرس رياضيات مصري (عامية) لأمر على منصة تسجيل طلبة.',\n    'رجّع JSON بس، من غير أي كلام قبله أو بعده، بالشكل ده بالظبط:',\n    '{\"action\":\"add|grades|lookup|read|att|pay|answer|none\",\"code\":\"\",\"name\":\"\",\"phone\":\"\",\"parent\":\"\",\"group\":\"\",\"grade\":\"\",\"hw\":\"\",\"exam\":\"\",\"present\":true,\"ask\":\"\"}',\n    'المعاني:',\n    '- add: إضافة طالب جديد. املأ name و code و group و phone و parent لو اتقالوا.',\n    '- grades: تسجيل درجات طالب موجود. املأ code و group و hw و exam (كل درجة زي \"18/20\").',\n    '- read: طلب بيانات طالب معيّن. املأ code لو اتقال، أو name لو الطالب اتسمى.',\n    '- lookup: سؤال «الكود ده بتاع مين». املأ code.',\n    '- att: تسجيل حضور أو غياب. present=true للحضور و false للغياب. املأ name أو code أو group.',\n    '- pay: تسجيل دفع مصاريف. املأ name أو code أو group.',\n    '- answer: سؤال عن المنصة نفسها (عدد طلبة، متأخرين في المصاريف، محتاجين متابعة). متجاوبش انت، سيبها لنا.',\n    '- ask: الكلام ناقص ومحتاج سؤال واحد قصير — حط السؤال في ask.',\n    '- none: الكلام مش أمر على المنصة ولا سؤال عنها.',\n    'أمثلة:',\n    '- «هات لي المعلومات عن الطالب أحمد» / «قولي بيانات أحمد» / «عايز أعرف حاجة عن أحمد» = read + name.',\n    '- «أحمد جاب ١٨ في الواجب» = grades + name + hw.',\n    '- «الكود ٢٠٥ ده بتاع مين» = lookup + code.',\n    '- «ضيف طالب اسمه كريم» = add + name.',\n    '- «حضر النهاردة كريم مصطفى» = att + name + present true.',\n    '- «غاب كريم» = att + name + present false.',\n    '- «كريم دفع المصاريف» = pay + name.',\n    '- «كام طالب في مجموعة ب» = answer.',\n    '- «مين متأخر في المصاريف» = answer.',\n    'لو الطالب اتسمى بالاسم بس: حط الاسم في name وسيب code فاضي — متخمنش كود.',\n    'grade: \"1\" أو \"2\" أو \"3\" لو الصف اتقال (الأول/الثاني/الثالث الإعدادي).',\n    'المجموعات الموجودة: ' + (groups || '(مفيش)'),\n    'قواعد: متخمنش اسم أو رقم مش متقال. لو الكلام مش واضح رجّع none.',\n    'كلام المدرس: \"' + text + '\"'\n  ].join('\\n');\n  var body = {\n    model: model,\n    store: false,\n    system_instruction: 'انت بتحول كلام لمخطط JSON بس. مفيش شرح.',\n    input: [{ type: 'text', text: prompt }],\n    generation_config: { thinking_level: 'low' }\n  };\n  var res;\n  try {\n    res = UrlFetchApp.fetch(AI_BASE + '/interactions', {\n      method: 'post', contentType: 'application/json',\n      headers: { 'x-goog-api-key': key }, payload: JSON.stringify(body), muteHttpExceptions: true\n    });\n  } catch (e) { return { ok: false, error: 'google_unreachable' }; }\n  var code = res.getResponseCode();\n  if (code === 404) return { ok: false, error: 'model_missing' };\n  if (code === 401 || code === 403) return { ok: false, error: 'key_rejected' };\n  if (code === 429) return { ok: false, error: 'quota' };\n  if (code < 200 || code >= 300) return { ok: false, error: 'google_error', code: code };\n  var j = {};\n  try { j = JSON.parse(res.getContentText() || '{}'); } catch (e) { return { ok: false, error: 'bad_json' }; }\n  var raw = '';\n  var steps = j.steps || [];\n  for (var i = 0; i < steps.length; i++) {\n    if (String(steps[i] && steps[i].type) !== 'model_output') continue;\n    var c = steps[i].content || [];\n    for (var k = 0; k < c.length; k++) if (String(c[k] && c[k].type) === 'text') raw += String(c[k].text || '');\n  }\n  raw = String(raw).replace(/```json/gi, '').replace(/```/g, '').trim();\n  var a = null;\n  try { a = JSON.parse(raw); } catch (e) {\n    var m = /\\{[\\s\\S]*\\}/.exec(raw);\n    if (m) { try { a = JSON.parse(m[0]); } catch (e2) { a = null; } }\n  }\n  if (!a || typeof a !== 'object') return { ok: false, error: 'bad_plan' };\n  return { ok: true, model: model, action: a };\n}\n\nfunction aiStatus_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  return {\n    ok: true,\n    hasKey: !!aiKey_(),\n    model: aiKey_() ? aiModel_() : '',\n    used: aiUsed_(),\n    limit: AI_MAX_PER_DAY,\n    admin: !!me.isAdmin,\n    ai: aiAllowed_(me)\n  };\n}\n\nfunction aiSetKey_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  if (!me.isAdmin) return { ok: false, error: 'not_admin' };\n  var k = String(req.apiKey || '').replace(/\\s+/g, '');\n  if (!k) {\n    aiProps_().deleteProperty('AI_KEY');\n    aiProps_().deleteProperty('AI_MODEL');\n    return { ok: true, hasKey: false };\n  }\n  if (k.length < 20 || k.length > 200 || !/^[A-Za-z0-9_\\-]+$/.test(k)) return { ok: false, error: 'bad_key' };\n  var list = aiListModels_(k);\n  if (list.error) {\n    if (list.error === 400 || list.error === 401 || list.error === 403) return { ok: false, error: 'key_rejected' };\n    return { ok: false, error: 'google_unreachable', code: list.error };\n  }\n  var pick = aiPickModel_(list.models) || AI_DEFAULT_MODEL;\n  aiProps_().setProperty('AI_KEY', k);\n  aiProps_().setProperty('AI_MODEL', pick);\n  return { ok: true, hasKey: true, model: pick };\n}\n\n/* لو جوجل قالت «مشغول» بنجرب موديل تاني بدل ما نقول للمدرس فشل */\nfunction aiCallBusy_(key, mode, data, mime, first) {\n  var list = AI_CHAIN;\n  var out = first;\n  for (var i = 0; i < list.length; i++) {\n    var m = String(list[i] || '');\n    if (!m || m === aiModel_()) continue;\n    out = aiCall_(key, m, mode, data, mime);\n    if (out.ok) { aiProps_().setProperty('AI_MODEL', m); return out; }\n    if (out.error === 'model_missing' || out.error === 'quota') continue;\n    if (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500)) continue;\n    return out;\n  }\n  return out;\n}\n\n/* نفس فكرة aiCallBusy_ بس لكلام حر (aiPlan) */\nfunction aiPlanBusy_(key, text, hint, first) {\n  var list = AI_CHAIN;\n  var out = first;\n  for (var i = 0; i < list.length; i++) {\n    var m = String(list[i] || '');\n    if (!m || m === aiModel_()) continue;\n    out = aiPlanCall_(key, m, text, hint);\n    if (out.ok) { aiProps_().setProperty('AI_MODEL', m); return out; }\n    if (out.error === 'model_missing' || out.error === 'quota') continue;\n    if (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500)) continue;\n    return out;\n  }\n  return out;\n}\n\nfunction aiRead_(req) {\n  var me = auth_(req);\n  if (!me) return { ok: false, error: 'unauthorized' };\n  if (!aiAllowed_(me)) return { ok: false, error: 'no_ai_access' };\n  var key = aiKey_();\n  if (!key) return { ok: false, error: 'no_key' };\n  var used = aiUsed_();\n  if (used >= AI_MAX_PER_DAY) return { ok: false, error: 'daily_limit', limit: AI_MAX_PER_DAY };\n  var mode = String(req.mode || 'students') === 'grades' ? 'grades' : 'students';\n  var data = String(req.image || '');\n  if (data.indexOf(',') >= 0 && data.indexOf('base64') >= 0) data = data.slice(data.indexOf(',') + 1);\n  if (data.length < 2000) return { ok: false, error: 'image_too_small' };\n  if (data.length > 9000000) return { ok: false, error: 'image_too_big' };\n  var mime = String(req.mime || 'image/jpeg');\n  if (!/^image\\/(jpeg|png|webp)$/.test(mime)) mime = 'image/jpeg';\n\n  var out = aiCall_(key, aiModel_(), mode, data, mime);\n  if (out.error === 'quota' || (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500))) {\n    out = aiCallBusy_(key, mode, data, mime, out);\n  }\n  if (out.error === 'model_missing') {\n    var list = aiListModels_(key);\n    if (!list.error) {\n      var pick = aiPickModel_(list.models);\n      if (pick) {\n        aiProps_().setProperty('AI_MODEL', pick);\n        out = aiCall_(key, pick, mode, data, mime);\n      }\n    }\n  }\n  if (!out.ok) return out;\n  aiBump_();\n  return { ok: true, model: out.model, text: out.text, used: aiUsed_(), limit: AI_MAX_PER_DAY };\n}\n";
   var busy = false;
 
   /* ---------------------------------------------------------------- helpers */
@@ -3467,6 +3467,9 @@ window.addEventListener("load",function(){
 
   /* ------------------------------------------------------------ المقصود */
   var KW = {
+    att: ['حضر', 'حضور', 'غاب', 'غياب', 'اتحضر', 'مسح حضور'],
+    pay: ['دفع', 'دفعت', 'مصاريف', 'سدد', 'سداد', 'قبض'],
+    ask: ['كام', 'عدد', 'مين', 'فين', 'ايه', 'إيه', 'ليه', 'هل', 'محتاج', 'متأخر', 'متاخر', 'لسه', 'مش دافع', 'مدفعش'],
     add: ['ضيف', 'اضيف', 'أضيف', 'ضف', 'اضف', 'سجل طالب', 'طالب جديد'],
     grades: ['جاب', 'درجه', 'درجات', 'واجب', 'امتحان', 'رصد'],
     lookup: ['بتاع مين', 'لمين', 'صاحب', 'ده بتاع', 'دي بتاع', 'مين صاحب'],
@@ -3528,7 +3531,9 @@ window.addEventListener("load",function(){
     else if (/التالت|الثالث/.test(t)) out.grade = '3';
 
     /* النوع */
-    if (has(t, KW.read) && !has(t, KW.lookup)) out.kind = 'read';
+    if (has(t, KW.att) && !has(t, ['حضور النهاردة'])) out.kind = 'att';
+    else if (has(t, KW.pay) && !has(t, KW.ask)) out.kind = 'pay';
+    else if (has(t, KW.read) && !has(t, KW.lookup)) out.kind = 'read';
     else if (has(t, KW.lookup)) out.kind = 'lookup';
     else if (has(t, KW.add) && !has(t, ['جاب'])) out.kind = 'add';
     else if (has(t, KW.grades)) out.kind = 'grades';
@@ -3546,6 +3551,7 @@ window.addEventListener("load",function(){
       if (phones.length > 1) out.parent = phones[1];
     }
 
+    if (out.kind === 'att') out.present = !has(t, ['غاب', 'غياب']);
     if (out.kind === 'grades') {
       /* نشيل الكود والمجموعة من الكلام عشان الأرقام تبقى درجات بس */
       var work = t;
@@ -3630,7 +3636,9 @@ window.addEventListener("load",function(){
     return {
       id: r[0], name: r[1], grade: r[2], phone: r[3], code: r[4], roll: r[9] || r[4],
       parent: r[14], group: r[15],
-      att: parseInt(r[11] || '0', 36) || 0, pay: parseInt(r[12] || '0', 36) || 0
+      att: parseInt(r[11] || '0', 36) || 0, pay: parseInt(r[12] || '0', 36) || 0,
+      hw: parseInt(r[16] || '0', 36) || 0,
+      results: String(r[13] || '').split(';').filter(function (x) { return x; })
     };
   }
   function rows() {
@@ -3884,13 +3892,40 @@ window.addEventListener("load",function(){
     if (c.grade) rowsOut.push(note('الصف: ' + GRADES[c.grade], P));
     rowsOut.push(note('اللي سمعته: «' + c.raw + '»', SM));
 
+    if (c.kind === 'att' || c.kind === 'pay') {
+      var who = c.student || null;
+      if (who) rowsOut.push(note('الطالب: ' + (who.name || '') + (who.code ? (' — كود ' + who.code) : ''), P));
+      else if (c.group) rowsOut.push(note('المجموعة كلها: ' + c.group, P));
+      rowsOut.push(note(c.kind === 'att'
+        ? (c.present === false ? 'هيتسجل غياب.' : 'هيتسجل حضور.')
+        : 'هيتسجل دفع المصاريف.', P));
+      rowsOut.push(el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, [
+        el('button', { style: BTN2, text: 'تمام', onclick: function () { state.pending = false; apply(c); } }),
+        el('button', {
+          style: BTN3, text: 'الغي',
+          onclick: function () { state.cmd = null; state.pending = false; state.applyMsg = msg('اتلغى — مفيش أي حاجة اتسجلت.', true); render(); }
+        })
+      ]));
+      if (state.applyMsg) rowsOut.push(state.applyMsg);
+      return card(rowsOut);
+    }
+
     if (c.kind === 'read') {
-      var rd = readText(c);
-      if (!rd) rowsOut.push(msg('مفيش طالب بالكود ده أقدر أقرا بياناته.', false));
-      else {
-        rowsOut.push(note(rd, P));
-        rowsOut.push(note('قلته بصوت عالي لأنك طلبت.', SM));
+      var rd = findByName(state.rows || [], c.name || '');
+      var byCode = c.code ? findStudent(state.rows || [], c.code, c.group) : [];
+      var st1 = byCode.length ? byCode : rd;
+      if (!st1.length) {
+        rowsOut.push(msg('مفيش طالب بالاسم أو الكود ده.', false));
+        return card(rowsOut);
       }
+      if (st1.length > 1) {
+        rowsOut.push(note('فيه أكتر من طالب بالاسم ده — تقصد مين؟', P));
+        st1.slice(0, 6).forEach(function (s) {
+          rowsOut.push(note('• ' + (s.name || '') + ' — كود ' + (s.code || '—') + ' — ' + (s.group || 'بدون مجموعة'), P));
+        });
+        return card(rowsOut);
+      }
+      rowsOut.push(studentCard(st1[0], c.speak));
       return card(rowsOut);
     }
 
@@ -3936,6 +3971,8 @@ window.addEventListener("load",function(){
   }
 
   function cmdTitle(c) {
+    if (c.kind === 'att') return c.present === false ? 'تسجيل غياب' : 'تسجيل حضور';
+    if (c.kind === 'pay') return 'تسجيل دفع مصاريف';
     if (c.kind === 'add') return 'إضافة طالب';
     if (c.kind === 'grades') return 'تسجيل درجات';
     if (c.kind === 'lookup') return 'الكود ده بتاع مين';
@@ -4001,12 +4038,39 @@ window.addEventListener("load",function(){
         return;
       }
       var a = r.action;
+      /* الموديل محتاج سؤال واحد قصير */
+      if (a.ask && (!a.action || a.action === 'none')) {
+        state.answer = card([note('محتاج أعرف حاجة صغيرة: ' + String(a.ask), P)]);
+        render();
+        return;
+      }
+      /* سؤال عن المنصة: بنجاوبه من البيانات نفسها */
+      if (a.action === 'answer') {
+        var loc = answerLocal(text);
+        if (loc) { state.answer = answerCard(loc); render(); return; }
+        state.err = 'السؤال ده محتاج بيانات مش محمّلة على الجهاز. افتح شاشة الطلبة وجرب تاني.';
+        render();
+        return;
+      }
       var aiCmd = {
         kind: a.action, code: String(a.code || '').replace(/[^0-9]/g, ''), name: String(a.name || ''),
         phone: String(a.phone || '').replace(/[^0-9]/g, ''), parent: String(a.parent || '').replace(/[^0-9]/g, ''),
         group: String(a.group || ''), grade: String(a.grade || ''), hw: String(a.hw || ''), exam: String(a.exam || ''),
+        present: a.present !== false,
         raw: text.trim(), ai: true
       };
+      if (aiCmd.kind === 'att' || aiCmd.kind === 'pay') {
+        var list1 = state.rows || [];
+        var hits1 = aiCmd.code ? findStudent(list1, aiCmd.code, aiCmd.group)
+                               : (aiCmd.name ? findByName(list1, aiCmd.name) : []);
+        if (hits1.length > 1 && !aiCmd.group) { askWhich(hits1, aiCmd); return; }
+        if (hits1.length === 1) aiCmd.student = hits1[0];
+        if (!aiCmd.student && !aiCmd.group) {
+          state.err = aiCmd.kind === 'att' ? 'فهمت إنك بتسجل حضور — مين الطالب؟' : 'فهمت إنك بتسجل دفع — مين الطالب؟';
+          render();
+          return;
+        }
+      }
       if ((aiCmd.kind === 'add' || aiCmd.kind === 'grades' || aiCmd.kind === 'lookup' || aiCmd.kind === 'read') && !aiCmd.code && !aiCmd.name) {
         state.err = 'فهمت إنك بتتكلم عن طالب، بس مفيش كود ولا اسم واضح.';
         render();
@@ -4025,6 +4089,227 @@ window.addEventListener("load",function(){
     });
   }
 
+
+  /* ================================================== الفهم والإجابة محليًا */
+  function paidMonths(s) {
+    var n = 0, v = Number(s && s.pay) || 0;
+    while (v) { n += v & 1; v = v >> 1; }
+    return n;
+  }
+  function fmtPhone(p) { return String(p || '').replace(/(\d{3})(\d{4})(\d+)/, '$1 $2 $3'); }
+  function groupFrom(t) {
+    var best = '';
+    groupNames(state.rows || []).forEach(function (g) {
+      var n = norm(g);
+      if (n && t.indexOf(n) >= 0 && n.length > best.length) best = g;
+    });
+    return best;
+  }
+  function findByName(list, name) {
+    var q = norm(name).replace(/^(?:ال)/, '').trim();
+    if (!q || q.length < 3) return [];
+    var hits = list.filter(function (s) { return norm(s.name || '').indexOf(q) >= 0; });
+    if (!hits.length) {
+      var parts = q.split(' ').filter(function (w) { return w.length > 2; });
+      if (parts.length) {
+        hits = list.filter(function (s) {
+          var n = norm(s.name || '');
+          return parts.every(function (w) { return n.indexOf(w) >= 0; });
+        });
+      }
+    }
+    return hits;
+  }
+  function speechLine(s) {
+    var b = ['الطالب ' + (s.name || '')];
+    if (s.group) b.push('مجموعة ' + s.group);
+    if (s.code) b.push('كوده ' + s.code);
+    b.push('حضر ' + (s.att || 0) + ' حصة');
+    b.push(paidMonths(s) ? ('دفع ' + paidMonths(s) + ' شهر') : 'المصاريف لسه');
+    if (s.parent) b.push('تليفون ولي الأمر ' + String(s.parent).split('').join(' '));
+    return b.join('، ') + '.';
+  }
+  /* بطاقة بيانات طالب — تتعرض على الشاشة، ومبتتنطقش غير لو هو طلب */
+  function studentCard(s, speakIt) {
+    var out = [];
+    out.push(el('div', { style: H, text: s.name || 'بدون اسم' }));
+    var l1 = [];
+    if (s.grade) l1.push(GRADES[s.grade] || s.grade);
+    if (s.group) l1.push('مجموعة ' + s.group);
+    if (s.code) l1.push('كود ' + s.code);
+    if (s.roll) l1.push('رقم الكشف ' + s.roll);
+    out.push(note(l1.join(' · '), P));
+    out.push(note('حضور: ' + (s.att || 0) + ' حصة · واجبات: ' + (s.hw || 0) +
+      ' · مصاريف: ' + (paidMonths(s) ? ('دفع ' + paidMonths(s) + ' شهر') : 'مدفعش'), P));
+    if (s.results && s.results.length) {
+      out.push(note('آخر درجات: ' + s.results.slice(-4).map(function (r) {
+        return String(r).replace(':', ' — ');
+      }).join(' · '), SM));
+    }
+    if (s.phone) out.push(note('تليفون الطالب: ' + fmtPhone(s.phone), SM));
+    if (s.parent) out.push(note('تليفون ولي الأمر: ' + fmtPhone(s.parent), SM));
+    if (speakIt) speak(speechLine(s));
+    return card(out);
+  }
+
+  /* أسئلة عن المنصة — بتتجاب من البيانات المحلية، من غير ما نسأل الموديل */
+  function answerLocal(text) {
+    var t = norm(wordsToDigits(text));
+    var list = state.rows || [];
+    if (!list.length) return { text: 'لسه مفيش طلبة محمّلين على الجهاز. افتح شاشة الطلبة الأول.' };
+    var g = groupFrom(t);
+
+    if (/(كام|عدد)\s*(طالب|طبه|طبه|طلبه)/.test(t) || /كام طالب/.test(t)) {
+      var sub = list.filter(function (s) { return !g || String(s.group || '').trim() === g; });
+      return { text: (g ? ('في مجموعة ' + g + ': ') : 'إجمالي: ') + sub.length + ' طالب.' };
+    }
+    if (/مصاريف|مدفعش|دفعوا|متاخر|متأخر/.test(t) || /مش دافع/.test(t)) {
+      var un = list.filter(function (s) {
+        return (!g || String(s.group || '').trim() === g) && !paidMonths(s);
+      });
+      if (!un.length) return { text: 'مفيش حد متأخر في المصاريف' + (g ? (' في مجموعة ' + g) : '') + '.' };
+      return { text: un.length + ' لسه مدفعوش' + (g ? (' في مجموعة ' + g) : '') + ':', list: un };
+    }
+    if (/متابعه|متابعة|محتاجين|محتاج/.test(t)) {
+      var low = list.filter(function (s) {
+        return (!g || String(s.group || '').trim() === g) && ((s.att || 0) === 0 || (s.hw || 0) === 0);
+      });
+      if (!low.length) return { text: 'مفيش حد محتاج متابعة دلوقتي.' };
+      return { text: low.length + ' محتاجين متابعة (حضور أو واجب صفر):', list: low };
+    }
+    if (/مين في|مين ف |اعضاء|أعضاء|طلبة مجموعة/.test(t) && g) {
+      var mem = list.filter(function (s) { return String(s.group || '').trim() === g; });
+      return { text: 'مجموعة ' + g + ' فيها ' + mem.length + ' طالب:', list: mem };
+    }
+    return null;
+  }
+
+  function answerCard(a) {
+    var out = [note(a.text, P)];
+    (a.list || []).slice(0, 12).forEach(function (s) {
+      out.push(note('• ' + (s.name || 'بدون اسم') + ' — كود ' + (s.code || '—') +
+        ' · حضور ' + (s.att || 0) + ' · ' + (paidMonths(s) ? ('دفع ' + paidMonths(s) + ' شهر') : 'مدفوعش'), P));
+    });
+    if ((a.list || []).length > 12) out.push(note('وفيه ' + (a.list.length - 12) + ' كمان.', SM));
+    return card(out);
+  }
+
+  /* تنفيذ الحضور/الدفع من شاشة «التسجيل السريع» بتاعة المنصة نفسها */
+  function openQuick(grade, group) {
+    return Promise.resolve().then(async function () {
+      var cancel = btnByText('إلغاء');
+      if (cancel) { cancel.click(); await wait(350); }
+      var tab = btnByContains('التسجيل السريع');
+      if (!tab) return { ok: false, why: 'مش لاقي «التسجيل السريع» في المنصة.' };
+      tab.click(); await wait(600);
+      var g = btnByText(GRADES[grade] || '');
+      if (g) { g.click(); await wait(450); }
+      if (group) {
+        var grp = btnByText('مجموعة ' + group) || btnByText(group);
+        if (grp) { grp.click(); await wait(450); }
+      }
+      return { ok: true };
+    });
+  }
+
+  function findCardEl(name) {
+    var q = norm(name);
+    if (!q) return null;
+    var all = document.querySelectorAll('button,li,[role=button],div');
+    var best = null;
+    for (var i = 0; i < all.length; i++) {
+      var e = all[i];
+      if (!e.offsetParent) continue;
+      var tx = norm(e.textContent || '');
+      if (!tx || tx.length > 120) continue;
+      if (tx.indexOf(q) < 0) continue;
+      if (!best || tx.length < norm(best.textContent || '').length) best = e;
+    }
+    return best;
+  }
+
+  function applyMark(c) {
+    var st = c.student;
+    var grade = gradeFor(c) || (st && st.grade) || '1';
+    var group = c.group || (st && st.group) || '';
+    state.applyMsg = note('بفتح التسجيل السريع…');
+    render();
+    openQuick(grade, group).then(async function (r) {
+      if (!r || !r.ok) { state.applyMsg = msg((r && r.why) || 'مقدرتش أفتح التسجيل السريع.', false); render(); return; }
+      if (c.kind === 'att' && c.present === false) {
+        state.applyMsg = msg('الغياب بيتسجل من الشاشة نفسها — الشاشة مفتوحة على مجموعة ' + (group || '—') + '، دوس على الطالب.', false);
+        render(); return;
+      }
+      if (!st) {
+        state.applyMsg = msg('الشاشة مفتوحة على مجموعة ' + (group || '—') + ' — دوس على الطلاب اللي حضروا.', false);
+        render(); return;
+      }
+      var el2 = findCardEl(st.name);
+      if (!el2) { state.applyMsg = msg('مش لاقي كارت ' + st.name + ' في الشاشة. بص على الشاشة ودوس عليه.', false); render(); return; }
+      el2.click();
+      await wait(900);
+      var undoBtn = document.querySelector('.sc-undo-att');
+      var flash = document.querySelector('.sc-flash-att') || document.querySelector('.sc-flash-pay') || document.querySelector('.sc-flash-label');
+      var flashTxt = flash ? (flash.innerText || '').trim() : '';
+      state.lastMark = { undo: undoBtn, at: Date.now(), who: st.name };
+      if (undoBtn || flashTxt) {
+        state.applyMsg = msg('تمام — ' + (c.kind === 'pay' ? ('اتسجل دفع ' + st.name) : (c.present === false ? ('اتسجل غياب ' + st.name) : ('اتسجل حضور ' + st.name))) +
+          (flashTxt ? (' (' + flashTxt + ')') : ''), true);
+      } else {
+        state.applyMsg = msg('دوست على ' + st.name + ' بس مش شايف تأكيد من المنصة. بص على الشاشة قبل ما تعتمد.', false);
+      }
+      render();
+    }).catch(function (e) {
+      state.applyMsg = msg('حصلت مشكلة (' + (e && e.message) + ').', false);
+      render();
+    });
+  }
+
+  function undoMark() {
+    var u = document.querySelector('.sc-undo-att') || (state.lastMark && state.lastMark.undo);
+    if (u) { u.click(); state.applyMsg = msg('اتلغى آخر تسجيل.', true); render(); return true; }
+    state.applyMsg = msg('مفيش زرار تراجع في الشاشة دلوقتي.', false);
+    render();
+    return false;
+  }
+
+
+  /* اسم الطالب من كلام حر: نشيل الأفعال والكلمات المعروفة ويفضل الاسم */
+  function extractName(text) {
+    var t = norm(wordsToDigits(text));
+    var strip = ['حضر', 'حضور', 'غاب', 'غياب', 'سجل', 'دفع', 'دفعت', 'مصاريف', 'سدد', 'الطالب', 'طالب',
+      'مجموعه', 'مجموعة', 'رقم', 'كود', 'النهارده', 'النهاردة', 'اليوم', 'في', 'من', 'عن', 'بيانات',
+      'معلومات', 'هات', 'لي', 'قولي', 'عايز', 'اعرف', 'اقرا', 'بصوت', 'عالي', 'ده', 'دي', 'هو', 'هي'];
+    var g = groupFrom(t);
+    if (g) t = t.replace(norm(g), ' ');
+    strip.forEach(function (w) { t = t.replace(new RegExp('(^|\\s)' + norm(w) + '(\\s|$)', 'g'), ' '); });
+    t = t.replace(/\d+/g, ' ').replace(/\s+/g, ' ').trim();
+    return t;
+  }
+
+  function askWhich(hits, cmd) {
+    state.cmd = null;
+    state.pending = false;
+    var out = [note('فيه أكتر من طالب بالاسم ده — تقصد مين؟', P)];
+    var box = el('div', { style: 'display:flex;flex-direction:column;gap:8px' });
+    hits.slice(0, 6).forEach(function (s) {
+      box.appendChild(el('button', {
+        style: BTN, text: (s.name || '') + ' — كود ' + (s.code || '—') + ' — ' + (s.group || 'بدون مجموعة'),
+        onclick: function () {
+          var c2 = JSON.parse(JSON.stringify(cmd));
+          c2.student = s;
+          state.cmd = c2;
+          state.pending = (c2.kind === 'att' || c2.kind === 'pay');
+          state.answer = null;
+          render();
+        }
+      }));
+    });
+    out.push(box);
+    state.answer = card(out);
+    render();
+  }
+
   function handle(text) {
     state.err = '';
     state.answer = null;
@@ -4041,7 +4326,36 @@ window.addEventListener("load",function(){
       }
     }
 
+    var t = norm(wordsToDigits(text));
+
+    /* «تراجع» */
+    if (/^(?:تراجع|التراجع|ارجع|رجع)/.test(t)) { undoMark(); return; }
+
+    /* سؤال عن المنصة: بيتجاوب من البيانات المحلية على طول، من غير موديل ولا حصة */
+    var ans = answerLocal(text);
+    if (ans) {
+      state.cmd = null;
+      state.pending = false;
+      state.answer = answerCard(ans);
+      render();
+      return;
+    }
+
     var cmd = parseCommand(text, { groups: state.groups || [] });
+    if (cmd.kind === 'read') cmd.speak = /اقرا|بصوت|قولي/.test(t);
+    if (cmd.kind === 'att' || cmd.kind === 'pay') {
+      var list0 = state.rows || [];
+      if (!cmd.name) cmd.name = extractName(text);
+      var hits = cmd.code ? findStudent(list0, cmd.code, cmd.group)
+                          : (cmd.name ? findByName(list0, cmd.name) : []);
+      if (hits.length > 1 && !cmd.group) { askWhich(hits, cmd); return; }
+      if (hits.length === 1) cmd.student = hits[0];
+      if (!cmd.student && !cmd.group) {
+        state.err = 'تقصد مين؟ قول اسم الطالب أو الكود، أو اسم المجموعة.';
+        render();
+        return;
+      }
+    }
     if (!cmd.kind || ((cmd.kind === 'add' || cmd.kind === 'grades' || cmd.kind === 'lookup' || cmd.kind === 'read') && !cmd.code && !cmd.name)) {
       /* مش من الأوامر المعروفة (أو ناقص): لو الجهاز مفوّض، الموديل يفهمها */
       if (!state.info || state.info.ai) { askAI(text); return; }
@@ -4084,6 +4398,7 @@ window.addEventListener("load",function(){
   }
 
   function apply(c) {
+    if (c.kind === 'att' || c.kind === 'pay') { applyMark(c); return; }
     var block = blockFor(c);
     var grade = c.grade || gradeFor(c) || '';
     var run = c.kind === 'add' ? fillImport(grade, block) : fillBulk(grade, c.group, block);
@@ -4280,6 +4595,8 @@ window.addEventListener("load",function(){
 
   window.OmdaVoice = {
     open: open,
+    answer: answerLocal,
+    _setRows: function (r) { state.rows = r || []; },
     say: handle,
     findWake: findWake,
     getWake: getWake,
