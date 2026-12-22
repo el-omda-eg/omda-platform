@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T16-03Z";
+var BUILD="2026-12-22T16-04Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T16-03Z";
+  var BUILD="2026-12-22T16-04Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -4118,7 +4118,7 @@ window.addEventListener("load",function(){
   function SR() { return window.SpeechRecognition || window.webkitSpeechRecognition; }
 
   /* حالة السماع ظاهرة دايمًا — حتى واللوحة مقفولة */
-  var wakeErr = '', restarts = 0;
+  var wakeErr = '', restarts = 0, startTs = 0;
 
   function paint() {
     var f = document.getElementById('omda-voice-fab');
@@ -4175,7 +4175,7 @@ window.addEventListener("load",function(){
       listening = true;
       state.err = '';
       paint(); render();
-      rec.onstart = function () { listening = true; wakeErr = ''; restarts = 0; paint(); };
+      rec.onstart = function () { listening = true; wakeErr = ''; startTs = Date.now(); paint(); };
       rec.onresult = function (ev) {
         restarts = 0;
         var txt = '';
@@ -4217,7 +4217,8 @@ window.addEventListener("load",function(){
       rec.onend = function () {
         listening = false;
         if (wake && document.visibilityState === 'visible') {
-          restarts++;
+          /* نعدّ بس الإعادات السريعة اللي معناها إن السماع بيفشل، مش السكوت العادي */
+          if (Date.now() - startTs < 800) restarts++; else restarts = 0;
           if (restarts > 8) {
             wake = false;
             wakeErr = 'السماع وقف لوحده. دوس 🎤 وشغّله تاني.';
