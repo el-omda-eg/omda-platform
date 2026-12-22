@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T02-45Z";
+var BUILD="2026-12-22T02-55Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T02-45Z";
+  var BUILD="2026-12-22T02-55Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -2029,16 +2029,32 @@ window.addEventListener("load",function(){
 (function () {
   var CFG_KEY = 'omda-sync.v1';
   var GRADES = { '1': 'الصف الأول الإعدادي', '2': 'الصف الثاني الإعدادي', '3': 'الصف الثالث الإعدادي' };
-  var WAKE_KEY = 'omda-voice-wake.v1';
-  var WAKE_DEFAULT = 'يا عمدة';
-  function getWake() {
-    var v = '';
-    try { v = localStorage.getItem(WAKE_KEY) || ''; } catch (e) {}
-    v = String(v).trim();
-    return v || WAKE_DEFAULT;
+  var WAKE_KEY = 'omda-voice-wake.v2';
+  /* كلمات التنبيه الافتراضية. forms = الطرق اللي التحويل الصوتي ممكن يكتبها بيها. */
+  var WAKE_DEFAULTS = [
+    { label: 'Hey Omda', on: true, forms: ['hey omda', 'هي عمده', 'هي اومده', 'هيومده', 'هاي عمده', 'هي عمدة', 'هي أومدا'] },
+    { label: 'منصة', on: true, forms: ['منصه', 'المنصه', 'منصة', 'المنصة'] }
+  ];
+  function getPhrases() {
+    var raw = '';
+    try { raw = localStorage.getItem(WAKE_KEY) || ''; } catch (e) {}
+    if (!raw) return WAKE_DEFAULTS.map(function (p) { return { label: p.label, on: p.on, forms: p.forms.slice() }; });
+    try {
+      var arr = JSON.parse(raw);
+      if (!Array.isArray(arr) || !arr.length) throw new Error('bad');
+      return arr.map(function (p) {
+        return { label: String(p.label || '').trim(), on: p.on !== false, forms: (p.forms && p.forms.length ? p.forms : [String(p.label || '')]).map(String) };
+      }).filter(function (p) { return p.label; });
+    } catch (e) {
+      return WAKE_DEFAULTS.map(function (p) { return { label: p.label, on: p.on, forms: p.forms.slice() }; });
+    }
   }
-  function setWake(v) {
-    try { localStorage.setItem(WAKE_KEY, String(v || '').trim()); } catch (e) {}
+  function setPhrases(arr) {
+    try { localStorage.setItem(WAKE_KEY, JSON.stringify(arr)); } catch (e) {}
+  }
+  function getWake() {
+    var on = getPhrases().filter(function (p) { return p.on; });
+    return on.length ? on[0].label : 'مقفولة';
   }
 
   /* ------------------------------------------------------------ أدوات نص */
@@ -2053,7 +2069,10 @@ window.addEventListener("load",function(){
       .replace(/[أإآ]/g, 'ا')
       .replace(/ى/g, 'ي')
       .replace(/ة/g, 'ه')
-      .replace(/[^\u0621-\u064A0-9 ]+/g, ' ')
+      .toLowerCase()
+      .replace(/omda/g, ' عمده ')
+      .replace(/hey/g, ' هي ')
+      .replace(/[^\u0621-\u064A0-9a-z ]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
   }
@@ -2095,20 +2114,29 @@ window.addEventListener("load",function(){
     return out.join(' ');
   }
 
-  function wakeRe(phrase) {
-    var p = norm(phrase).replace(/\s+/g, '');
+  function formRe(form) {
+    var p = norm(form).replace(/\s+/g, '');
     if (!p) return null;
     var parts = [];
     for (var i = 0; i < p.length; i++) parts.push(p.charAt(i).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    try { return new RegExp(parts.join('\\s*')); } catch (e) { return null; }
+    /* لازم تكون في أول الكلام، وبعدها فراغ أو آخر الكلام، ويسمح بـ«ال» قبلها */
+    try { return new RegExp('^\\s*(?:ال|و)?' + parts.join('\\s*') + '(?=\\s|$)'); } catch (e) { return null; }
   }
   function findWake(text) {
     var t = norm(text);
-    var re = wakeRe(getWake());
-    if (!re) return null;
-    var m = re.exec(t);
-    if (!m) return null;
-    return { end: m.index + m[0].length, after: t.slice(m.index + m[0].length).trim() };
+    var best = null;
+    getPhrases().forEach(function (ph) {
+      if (!ph.on) return;
+      ph.forms.forEach(function (f) {
+        var re = formRe(f);
+        if (!re) return;
+        var m = re.exec(t);
+        if (!m) return;
+        if (!best || m[0].length > best.len) best = { len: m[0].length, end: m.index + m[0].length };
+      });
+    });
+    if (!best) return null;
+    return { end: best.end, after: t.slice(best.end).trim() };
   }
 
   /* ------------------------------------------------------------ المقصود */
@@ -2375,30 +2403,48 @@ window.addEventListener("load",function(){
     if (state.err) body.push(msg(state.err, false));
 
     /* كلمة التنبيه */
-    var wakeInp = el('input', { style: INP, value: getWake(), maxlength: '30', 'aria-label': 'كلمة التنبيه' });
     var wout = el('div');
     var wcard = el('div', { style: 'border:1px solid rgba(148,163,184,.35);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px' }, [
-      note('كلمة التنبيه', P),
-      note(wake ? ('بيسمع دلوقتي — قول «' + getWake() + '» وبعدها الأمر. بيقف أول ما تسيب الصفحة.') : 'مقفولة. لو شغلتها هيفضل يسمع وانت في المنصة بس.', SM),
-      wakeInp,
-      el('button', {
-        style: BTN, text: 'احفظ الكلمة',
-        onclick: function () {
-          var v = wakeInp.value.trim();
-          if (v.length < 3) { wout.innerHTML = ''; wout.appendChild(msg('الكلمة قصيرة. خليها ٣ حروف على الأقل.', false)); return; }
-          setWake(v);
-          if (wake) { stopWake(); startWake(); }
-          state.applyMsg = msg('كلمة التنبيه بقت «' + getWake() + '».', true);
-          render();
-        }
-      }),
-      el('button', {
-        style: wake ? BTN + ';border-color:#fca5a5;color:#fca5a5' : BTN,
-        text: wake ? 'اقفل السماع' : 'شغّل السماع (تجريبي)',
-        onclick: function () { if (wake) stopWake(); else startWake(); }
-      }),
-      wout
+      note('كلمات التنبيه', P),
+      note(wake ? 'بيسمع دلوقتي. بيقف أول ما تسيب الصفحة أو تقفل الشاشة.' : 'مقفول. لو شغلته هيفضل يسمع وانت في المنصة بس.', SM)
     ]);
+    getPhrases().forEach(function (ph, idx) {
+      wcard.appendChild(el('div', { style: 'display:flex;align-items:center;gap:8px;justify-content:space-between' }, [
+        el('span', { style: 'font-weight:700;font-size:15px', text: '«' + ph.label + '»' }),
+        el('button', {
+          style: BTN + ';min-height:40px;padding:0 12px;font-size:13px' + (ph.on ? '' : ';border-color:#64748b;color:#94a3b8'),
+          text: ph.on ? 'مفعّلة' : 'مقفولة',
+          onclick: function () {
+            var arr = getPhrases();
+            arr[idx].on = !arr[idx].on;
+            setPhrases(arr);
+            if (wake) { stopWake(); startWake(); }
+            render();
+          }
+        })
+      ]));
+    });
+    var addInp = el('input', { style: INP, placeholder: 'كلمة تنبيه جديدة (مثال: يا كبير)', maxlength: '30', 'aria-label': 'كلمة تنبيه جديدة' });
+    wcard.appendChild(addInp);
+    wcard.appendChild(el('button', {
+      style: BTN, text: 'ضيف الكلمة',
+      onclick: function () {
+        var v = addInp.value.trim();
+        if (v.length < 3) { wout.innerHTML = ''; wout.appendChild(msg('الكلمة قصيرة. خليها ٣ حروف على الأقل.', false)); return; }
+        var arr = getPhrases();
+        arr.push({ label: v, on: true, forms: [v] });
+        setPhrases(arr);
+        if (wake) { stopWake(); startWake(); }
+        state.applyMsg = msg('اتضافت «' + v + '».', true);
+        render();
+      }
+    }));
+    wcard.appendChild(el('button', {
+      style: wake ? BTN + ';border-color:#fca5a5;color:#fca5a5' : BTN2,
+      text: wake ? 'اقفل السماع' : 'شغّل السماع (تجريبي)',
+      onclick: function () { if (wake) stopWake(); else startWake(); }
+    }));
+    wcard.appendChild(wout);
     body.push(wcard);
     body.push(note('الكلام بيتحول لنص عند جوجل (زي أي مايك في كروم). لو النت قطع، استخدم الكتابة.', SM));
 
@@ -2549,7 +2595,7 @@ window.addEventListener("load",function(){
         if (!hit) return;
         if (!hit.after) {
           state.err = '';
-          state.applyMsg = msg('سامعك — قول الأمر بعد «' + getWake() + '».', true);
+          state.applyMsg = msg('سامعك — قول الأمر بعد كلمة التنبيه.', true);
           render();
           return;
         }
@@ -2623,7 +2669,8 @@ window.addEventListener("load",function(){
     say: handle,
     findWake: findWake,
     getWake: getWake,
-    setWake: setWake,
+    getPhrases: getPhrases,
+    setPhrases: setPhrases,
     parse: parseCommand,
     blockFor: blockFor,
     isWake: function () { return wake; }
