@@ -333,7 +333,7 @@ function push_(req) {
    ========================================================================== */
 
 var AI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-var AI_MAX_PER_DAY = 40;
+var AI_MAX_PER_DAY = 150;   /* حاجز أمان ضد الاستهلاك الغير متوقع — مش حد المنتج */
 var AI_DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 /* الترتيب اللي بنجرب بيه لما الموديل الأساسي يبقى مشغول أو حصته خلصت.
    اللي اتجرب ٢٢/١٢ وردّ فعلًا: 3.1-flash-lite و 3.5-flash-lite و flash-lite-latest و 3-flash-preview. */
