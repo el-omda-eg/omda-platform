@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T02-40Z";
+var BUILD="2026-12-22T02-45Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T02-40Z";
+  var BUILD="2026-12-22T02-45Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -2029,7 +2029,17 @@ window.addEventListener("load",function(){
 (function () {
   var CFG_KEY = 'omda-sync.v1';
   var GRADES = { '1': 'الصف الأول الإعدادي', '2': 'الصف الثاني الإعدادي', '3': 'الصف الثالث الإعدادي' };
-  var WAKE = 'يا عمدة';
+  var WAKE_KEY = 'omda-voice-wake.v1';
+  var WAKE_DEFAULT = 'يا عمدة';
+  function getWake() {
+    var v = '';
+    try { v = localStorage.getItem(WAKE_KEY) || ''; } catch (e) {}
+    v = String(v).trim();
+    return v || WAKE_DEFAULT;
+  }
+  function setWake(v) {
+    try { localStorage.setItem(WAKE_KEY, String(v || '').trim()); } catch (e) {}
+  }
 
   /* ------------------------------------------------------------ أدوات نص */
   function lat(s) {
@@ -2048,6 +2058,58 @@ window.addEventListener("load",function(){
       .trim();
   }
   function digitsOf(s) { return lat(s).replace(/[^0-9]/g, ''); }
+
+  /* أرقام بالكلام: «خمسة وعشرين» = 25، «مية» = 100 */
+  var NUM_U = { 'واحد': 1, 'واحده': 1, 'اتنين': 2, 'اثنين': 2, 'تنين': 2, 'تلاته': 3, 'ثلاثه': 3, 'اربعه': 4, 'خمسه': 5, 'سته': 6, 'سبعه': 7, 'تمانيه': 8, 'ثمانيه': 8, 'تسعه': 9, 'عشره': 10 };
+  var NUM_T = { 'عشرين': 20, 'تلاتين': 30, 'ثلاثين': 30, 'اربعين': 40, 'خمسين': 50, 'ستين': 60, 'سبعين': 70, 'تمانين': 80, 'ثمانين': 80, 'تسعين': 90 };
+  var NUM_TEEN = { 'حداشر': 11, 'احداشر': 11, 'اتناشر': 12, 'اثناشر': 12, 'تلاتاشر': 13, 'ثلاثتاشر': 13, 'اربعتاشر': 14, 'خمستاشر': 15, 'ستاشر': 16, 'سبعتاشر': 17, 'تمنتاشر': 18, 'تمانتعاشر': 18, 'تسعتاشر': 19 };
+  function isNumWord(w) { return NUM_U[w] !== undefined || NUM_T[w] !== undefined || NUM_TEEN[w] !== undefined || w === 'ميه' || w === 'مئه' || w === 'ماءه'; }
+  function wordsToDigits(text) {
+    var toks = norm(text).split(' ');
+    var flat = [];
+    toks.forEach(function (w) {
+      if (w.length > 1 && w.charAt(0) === 'و' && isNumWord(w.slice(1))) { flat.push('و'); flat.push(w.slice(1)); }
+      else flat.push(w);
+    });
+    var out = [];
+    var i = 0;
+    while (i < flat.length) {
+      var w = flat[i];
+      if (NUM_TEEN[w] !== undefined) { out.push(String(NUM_TEEN[w])); i++; continue; }
+      if (NUM_T[w] !== undefined) {
+        var v = NUM_T[w];
+        if (flat[i + 1] === 'و' && NUM_U[flat[i + 2]] !== undefined) { v += NUM_U[flat[i + 2]]; i += 3; } else i++;
+        out.push(String(v)); continue;
+      }
+      if (w === 'ميه' || w === 'مئه' || w === 'ماءه') {
+        var h = 100;
+        if (flat[i + 1] === 'و' && NUM_U[flat[i + 2]] !== undefined) { h += NUM_U[flat[i + 2]]; i += 3; } else i++;
+        out.push(String(h)); continue;
+      }
+      if (NUM_U[w] !== undefined) {
+        if (flat[i + 1] === 'و' && NUM_T[flat[i + 2]] !== undefined) { out.push(String(NUM_T[flat[i + 2]] + NUM_U[w])); i += 3; continue; }
+        out.push(String(NUM_U[w])); i++; continue;
+      }
+      out.push(w); i++;
+    }
+    return out.join(' ');
+  }
+
+  function wakeRe(phrase) {
+    var p = norm(phrase).replace(/\s+/g, '');
+    if (!p) return null;
+    var parts = [];
+    for (var i = 0; i < p.length; i++) parts.push(p.charAt(i).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    try { return new RegExp(parts.join('\\s*')); } catch (e) { return null; }
+  }
+  function findWake(text) {
+    var t = norm(text);
+    var re = wakeRe(getWake());
+    if (!re) return null;
+    var m = re.exec(t);
+    if (!m) return null;
+    return { end: m.index + m[0].length, after: t.slice(m.index + m[0].length).trim() };
+  }
 
   /* ------------------------------------------------------------ المقصود */
   var KW = {
@@ -2079,7 +2141,7 @@ window.addEventListener("load",function(){
   /* يستخرج: نوع الأمر + الكود + المجموعة + الاسم + الدرجات */
   function parseCommand(raw, ctx) {
     var text = String(raw || '');
-    var t = norm(text);
+    var t = wordsToDigits(text);
     var groups = (ctx && ctx.groups) || [];
     var out = { kind: '', code: '', group: '', name: '', hw: '', exam: '', grade: '', raw: text.trim() };
 
@@ -2097,7 +2159,7 @@ window.addEventListener("load",function(){
     }
 
     /* الكود: أول رقم في الكلام */
-    var nums = lat(text).match(/\d{1,6}/g) || [];
+    var nums = t.match(/\d{1,6}/g) || [];
     if (nums.length) out.code = nums[0];
 
     /* الصف */
@@ -2118,14 +2180,14 @@ window.addEventListener("load",function(){
         nm = nm.replace(/^(?:الطالب|طالب|جديد|اسمه|باسم|اسم)\s+/, '').trim();
         if (nm) out.name = nm;
       }
-      var phones = lat(text).match(/\d{9,13}/g) || [];
+      var phones = t.match(/\d{9,13}/g) || [];
       if (phones.length) out.phone = phones[phones.length > 1 ? 1 : 0];
       if (phones.length > 1) out.parent = phones[1];
     }
 
     if (out.kind === 'grades') {
       /* نشيل الكود والمجموعة من الكلام عشان الأرقام تبقى درجات بس */
-      var work = lat(text);
+      var work = t;
       if (out.group) work = work.replace(out.group, ' ');
       if (out.code) work = work.replace(new RegExp('(^|[^0-9])' + out.code + '([^0-9]|$)'), ' ');
       var score = function (m) { return m ? (m[2] ? (m[1] + '/' + m[2]) : m[1]) : ''; };
@@ -2313,14 +2375,29 @@ window.addEventListener("load",function(){
     if (state.err) body.push(msg(state.err, false));
 
     /* كلمة التنبيه */
+    var wakeInp = el('input', { style: INP, value: getWake(), maxlength: '30', 'aria-label': 'كلمة التنبيه' });
+    var wout = el('div');
     var wcard = el('div', { style: 'border:1px solid rgba(148,163,184,.35);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px' }, [
-      note('كلمة التنبيه: «' + WAKE + '»', P),
-      note(wake ? 'بيسمع دلوقتي — قول «' + WAKE + '» وبعدها الأمر. بيقف أول ما تسيب الصفحة.' : 'مقفولة. لو شغلتها هيفضل يسمع وانت في المنصة بس.', SM),
+      note('كلمة التنبيه', P),
+      note(wake ? ('بيسمع دلوقتي — قول «' + getWake() + '» وبعدها الأمر. بيقف أول ما تسيب الصفحة.') : 'مقفولة. لو شغلتها هيفضل يسمع وانت في المنصة بس.', SM),
+      wakeInp,
+      el('button', {
+        style: BTN, text: 'احفظ الكلمة',
+        onclick: function () {
+          var v = wakeInp.value.trim();
+          if (v.length < 3) { wout.innerHTML = ''; wout.appendChild(msg('الكلمة قصيرة. خليها ٣ حروف على الأقل.', false)); return; }
+          setWake(v);
+          if (wake) { stopWake(); startWake(); }
+          state.applyMsg = msg('كلمة التنبيه بقت «' + getWake() + '».', true);
+          render();
+        }
+      }),
       el('button', {
         style: wake ? BTN + ';border-color:#fca5a5;color:#fca5a5' : BTN,
-        text: wake ? 'اقفل السماع' : 'شغّل «' + WAKE + '» (تجريبي)',
+        text: wake ? 'اقفل السماع' : 'شغّل السماع (تجريبي)',
         onclick: function () { if (wake) stopWake(); else startWake(); }
-      })
+      }),
+      wout
     ]);
     body.push(wcard);
     body.push(note('الكلام بيتحول لنص عند جوجل (زي أي مايك في كروم). لو النت قطع، استخدم الكتابة.', SM));
@@ -2468,14 +2545,16 @@ window.addEventListener("load",function(){
       txt = txt.trim();
       if (!txt) return;
       if (wakeMode) {
-        var n = norm(txt);
-        var w = norm(WAKE);
-        var at = n.indexOf(w);
-        if (at < 0) return;
-        var after = n.slice(at + w.length).trim();
-        if (!after) { state.err = ''; state.applyMsg = msg('سامعك — قول الأمر بعد «' + WAKE + '».', true); render(); return; }
-        lastText = after;
-        handle(after);
+        var hit = findWake(txt);
+        if (!hit) return;
+        if (!hit.after) {
+          state.err = '';
+          state.applyMsg = msg('سامعك — قول الأمر بعد «' + getWake() + '».', true);
+          render();
+          return;
+        }
+        lastText = hit.after;
+        handle(hit.after);
         return;
       }
       lastText = txt;
@@ -2542,6 +2621,9 @@ window.addEventListener("load",function(){
   window.OmdaVoice = {
     open: open,
     say: handle,
+    findWake: findWake,
+    getWake: getWake,
+    setWake: setWake,
     parse: parseCommand,
     blockFor: blockFor,
     isWake: function () { return wake; }
