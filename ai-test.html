@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T14-10Z";
+var BUILD="2026-12-22T14-20Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T14-10Z";
+  var BUILD="2026-12-22T14-20Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -992,6 +992,7 @@ window.addEventListener("load",function(){
           try { row = JSON.parse(s.json); } catch (e) { return; }
           if (!Array.isArray(row)) return;
           row[22] = sid;
+          row[23] = s.del || '';
           if (index[sid] === undefined) { merged.push(row); index[sid] = merged.length - 1; }
           else merged[index[sid]] = row;
           ts[sid] = s.json ? null : ts[sid];
@@ -1005,7 +1006,7 @@ window.addEventListener("load",function(){
           var row = byId[sid];
           if (!row) return;
           var t = Math.max(now, (ts[sid + ':t'] || 0) + 1);
-          pushRows.push({ sid: sid, json: JSON.stringify(row), t: t });
+          pushRows.push({ sid: sid, json: JSON.stringify(row), t: t, del: row[23] || '' });
         });
 
         var out = { pulled: pulled, pushed: 0, conflicts: (res.rejects || []).length, changed: changed || pulled > 0 };
@@ -1309,6 +1310,42 @@ window.addEventListener("load",function(){
       }
     }));
 
+    root.appendChild(el('button', {
+      style: BTN, text: 'شوف اللي على السيرفر',
+      onclick: function () {
+        out.innerHTML = '';
+        out.appendChild(note('بجيب القايمة…'));
+        authed({ action: 'sync', since: 0, local: [], want: [] }).then(function (r) {
+          out.innerHTML = '';
+          if (!r || !r.ok) { out.appendChild(msg('مش عارف أجيب القايمة (' + ((r && r.error) || '؟') + ').', false)); return; }
+          var list = [];
+          (r.pull || []).forEach(function (x) {
+            var a = null;
+            try { a = JSON.parse(x.json); } catch (e) { return; }
+            if (!a) return;
+            list.push({ name: a[1] || '', code: a[4] || a[9] || '', group: a[15] || '', del: x.del || '' });
+          });
+          var live = list.filter(function (x) { return !x.del; });
+          var seen = {}, dups = 0;
+          live.forEach(function (x) {
+            var k = (x.name || '').trim() + '|' + (x.code || '').trim();
+            if (seen[k]) { x.dup = true; dups++; } else seen[k] = 1;
+          });
+          out.appendChild(note('على السيرفر: ' + live.length + ' طالب' + (dups ? (' — منهم ' + dups + ' مكرر') : '')));
+          live.forEach(function (x) {
+            out.appendChild(el('div', { style: 'padding:6px 0;border-bottom:1px solid #123' }, [
+              el('div', { style: 'font-weight:700;font-size:14px', text: (x.name || 'بدون اسم') + (x.dup ? ' — مكرر' : '') }),
+              el('div', { style: 'font-size:12px;color:#8fb8b2', text: 'كود ' + (x.code || '—') + ' · ' + (x.group || 'بدون مجموعة') })
+            ]));
+          });
+          if (list.length > live.length) out.appendChild(note('وفيه ' + (list.length - live.length) + ' محذوف.', SM));
+          if (!live.length) out.appendChild(note('مفيش طلبة على السيرفر.', SM));
+        }).catch(function (e) {
+          out.innerHTML = '';
+          out.appendChild(msg('مش عارف أجيب القايمة (' + e.message + ').', false));
+        });
+      }
+    }));
     var srvOut = el('div');
     root.appendChild(el('button', {
       style: BTN, text: 'تغيير السيرفر',
