@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T14-00Z";
+var BUILD="2026-12-22T14-10Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T14-00Z";
+  var BUILD="2026-12-22T14-10Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -1390,6 +1390,39 @@ window.addEventListener("load",function(){
     }));
   }
 
+  function manualEnroll(c, box) {
+    box.innerHTML = '';
+    box.appendChild(msg('السيرفر ده فيه جهاز مالك بالفعل، فمش هسجّل جهازك لوحدي.', false));
+    box.appendChild(el('button', {
+      style: BTN2, text: 'إنشاء الخزنة هنا',
+      onclick: function () {
+        box.innerHTML = '';
+        box.appendChild(note('بجهز المفتاح على الجهاز…'));
+        createVault(c.url, c.label || 'جهاز محمد').then(function () {
+          box.innerHTML = '';
+          box.appendChild(msg('اتعملت الخزنة والجهاز بقى المالك. اضغط «زامن الآن» لترفع طلبة الموبايل.', true));
+        }).catch(function (e) {
+          box.innerHTML = '';
+          box.appendChild(msg(e.message === 'invite_required' ? 'السيرفر فيه خزنة بالفعل — لازم تدخل بكود جهاز موجود.' : ('مقدرتش أنشئ الخزنة (' + e.message + ').'), false));
+        });
+      }
+    }));
+    var jc = el('input', { style: INP + ';text-align:center;letter-spacing:4px', placeholder: 'كود الدخول (٦ حروف)' });
+    box.appendChild(jc);
+    box.appendChild(el('button', {
+      style: BTN, text: 'دخول بكود جهاز موجود',
+      onclick: function () {
+        joinVault(c.url, jc.value.trim(), c.label || 'جهاز مساعد').then(function () {
+          box.innerHTML = '';
+          box.appendChild(msg('الجهاز اتسجل على السيرفر. اضغط «زامن الآن».', true));
+        }).catch(function (e) {
+          box.innerHTML = '';
+          box.appendChild(msg('مقدرتش أدخل (' + e.message + ').', false));
+        });
+      }
+    }));
+  }
+
   /* هل الجهاز ده مسجل فعلاً على السيرفر اللي في الإعدادات؟
      نداء خفيف: مزامنة بلا بيانات ومن رقم مراجعة كبير، بيرجع unauthorized لو الجهاز مش هناك. */
   function checkEnrolled(c, box) {
@@ -1402,35 +1435,20 @@ window.addEventListener("load",function(){
         return;
       }
       if (r && r.error === 'unauthorized') {
-        box.appendChild(msg('الجهاز ده مش مسجل على السيرفر ده. مش هينفع يزامن غير لما يتسجل.', false));
-        box.appendChild(el('button', {
-          style: BTN2, text: 'إنشاء الخزنة هنا',
-          onclick: function () {
-            box.innerHTML = '';
-            box.appendChild(note('بجهز المفتاح على الجهاز…'));
-            createVault(c.url, c.label || 'جهاز محمد').then(function () {
+        box.appendChild(note('الجهاز مش مسجل على السيرفر — بتأكد لو السيرفر فاضي عشان أسجله لوحده…'));
+        post({ action: 'hello' }).then(function (h) {
+          if (h && h.ok && h.hasVault === false) {
+            return createVault(c.url, c.label || 'جهاز محمد').then(function () {
               box.innerHTML = '';
-              box.appendChild(msg('اتعملت الخزنة والجهاز بقى المالك. اضغط «زامن الآن» لترفع طلبة الموبايل.', true));
-            }).catch(function (e) {
-              box.innerHTML = '';
-              box.appendChild(msg(e.message === 'invite_required' ? 'السيرفر فيه خزنة بالفعل — لازم تدخل بكود جهاز موجود.' : ('مقدرتش أنشئ الخزنة (' + e.message + ').'), false));
+              box.appendChild(msg('اتسجل الجهاز على السيرفر تلقائيًا ✓ — بزامن طلبة الموبايل…', true));
+              return syncOnce().then(function (res) {
+                if (res && res.reload) { box.appendChild(msg('خلصت — بعمل تحديث.', true)); setTimeout(function () { location.reload(); }, 800); }
+                else box.appendChild(msg('المزامنة خلصت. رفعت ' + ((res && res.pushed) || 0) + '.', true));
+              }).catch(function (e) { box.appendChild(msg('اتسجل، بس المزامنة محتاجة تجرب تاني (' + e.message + ').', false)); });
             });
           }
-        }));
-        var jc = el('input', { style: INP + ';text-align:center;letter-spacing:4px', placeholder: 'كود الدخول (٦ حروف)' });
-        box.appendChild(jc);
-        box.appendChild(el('button', {
-          style: BTN, text: 'دخول بكود جهاز موجود',
-          onclick: function () {
-            joinVault(c.url, jc.value.trim(), c.label || 'جهاز مساعد').then(function () {
-              box.innerHTML = '';
-              box.appendChild(msg('الجهاز اتسجل على السيرفر. اضغط «زامن الآن».', true));
-            }).catch(function (e) {
-              box.innerHTML = '';
-              box.appendChild(msg('مقدرتش أدخل (' + e.message + ').', false));
-            });
-          }
-        }));
+          manualEnroll(c, box);
+        }).catch(function () { manualEnroll(c, box); });
         return;
       }
       box.appendChild(msg('مش عارف أتأكد من السيرفر دلوقتي (' + ((r && r.error) || '؟') + ').', false));
