@@ -612,6 +612,22 @@ function aiSetKey_(req) {
   return { ok: true, hasKey: true, model: pick };
 }
 
+/* لو جوجل قالت «مشغول» بنجرب موديل تاني بدل ما نقول للمدرس فشل */
+function aiCallBusy_(key, mode, data, mime, first) {
+  var list = ['gemini-flash-latest', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+  var out = first;
+  for (var i = 0; i < list.length; i++) {
+    var m = String(list[i] || '');
+    if (!m || m === aiModel_()) continue;
+    out = aiCall_(key, m, mode, data, mime);
+    if (out.ok) { aiProps_().setProperty('AI_MODEL', m); return out; }
+    if (out.error === 'model_missing') continue;
+    if (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500)) continue;
+    return out;
+  }
+  return out;
+}
+
 function aiRead_(req) {
   var me = auth_(req);
   if (!me) return { ok: false, error: 'unauthorized' };
@@ -629,6 +645,9 @@ function aiRead_(req) {
   if (!/^image\/(jpeg|png|webp)$/.test(mime)) mime = 'image/jpeg';
 
   var out = aiCall_(key, aiModel_(), mode, data, mime);
+  if (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500)) {
+    out = aiCallBusy_(key, mode, data, mime, out);
+  }
   if (out.error === 'model_missing') {
     var list = aiListModels_(key);
     if (!list.error) {
