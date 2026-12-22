@@ -334,8 +334,11 @@ function push_(req) {
 
 var AI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 var AI_MAX_PER_DAY = 40;
-var AI_DEFAULT_MODEL = 'gemini-flash-latest';
-var AI_DEFAULT_MODELS = ['gemini-flash-latest', 'gemini-3.6-flash', 'gemini-2.5-flash'];
+var AI_DEFAULT_MODEL = 'gemini-3.1-flash-lite';
+/* الترتيب اللي بنجرب بيه لما الموديل الأساسي يبقى مشغول أو حصته خلصت.
+   اللي اتجرب ٢٢/١٢ وردّ فعلًا: 3.1-flash-lite و 3.5-flash-lite و flash-lite-latest و 3-flash-preview. */
+var AI_CHAIN = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3-flash-preview', 'gemini-flash-latest'];
+var AI_DEFAULT_MODELS = AI_CHAIN.slice();
 
 function aiProps_() { return PropertiesService.getScriptProperties(); }
 function aiKey_() { return String(aiProps_().getProperty('AI_KEY') || ''); }
@@ -506,6 +509,10 @@ function aiPlan_(req) {
   var text = String(req.text || '').slice(0, 500).trim();
   if (!text) return { ok: false, error: 'empty' };
   var out = aiPlanCall_(key, aiModel_(), text, req.hint || {});
+  /* الموديل مشغول أو حصته خلصت؟ نجرب اللي بعده قبل ما نقول «مش فاهم» */
+  if (out.error === 'quota' || (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500))) {
+    out = aiPlanBusy_(key, text, req.hint || {}, out);
+  }
   if (out.error === 'model_missing') {
     var list = aiListModels_(key);
     if (!list.error) {
@@ -531,8 +538,15 @@ function aiPlanCall_(key, model, text, hint) {
     '- add: إضافة طالب جديد. املأ name و code و group و phone و parent لو اتقالوا.',
     '- grades: تسجيل درجات طالب موجود. املأ code و group و hw و exam (كل درجة زي "18/20").',
     '- lookup: سؤال عن صاحب كود. املأ code و group.',
-    '- read: طلب إنه يقرا بيانات طالب بصوت عالي. املأ code و group.',
+    '- read: طلب معلومات أو بيانات عن طالب معيّن (بصوت عالي). املأ code لو اتقال، أو name لو الطالب اتسمى.',
+    '- lookup: سؤال «الكود ده بتاع مين» أو «مين صاحب الرقم ده». املأ code.',
     '- none: الكلام مش أمر على المنصة.',
+    'أمثلة:',
+    '- «هات لي المعلومات عن الطالب أحمد» / «قولي بيانات أحمد» / «عايز أعرف حاجة عن أحمد» = read + name.',
+    '- «أحمد جاب ١٨ في الواجب» = grades + name + hw.',
+    '- «الكود ٢٠٥ ده بتاع مين» = lookup + code.',
+    '- «ضيف طالب اسمه كريم» = add + name.',
+    'لو الطالب اتسمى بالاسم بس: حط الاسم في name وسيب code فاضي — متخمنش كود.',
     'grade: "1" أو "2" أو "3" لو الصف اتقال (الأول/الثاني/الثالث الإعدادي).',
     'المجموعات الموجودة: ' + (groups || '(مفيش)'),
     'قواعد: متخمنش اسم أو رقم مش متقال. لو الكلام مش واضح رجّع none.',
@@ -614,14 +628,30 @@ function aiSetKey_(req) {
 
 /* لو جوجل قالت «مشغول» بنجرب موديل تاني بدل ما نقول للمدرس فشل */
 function aiCallBusy_(key, mode, data, mime, first) {
-  var list = ['gemini-flash-latest', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+  var list = AI_CHAIN;
   var out = first;
   for (var i = 0; i < list.length; i++) {
     var m = String(list[i] || '');
     if (!m || m === aiModel_()) continue;
     out = aiCall_(key, m, mode, data, mime);
     if (out.ok) { aiProps_().setProperty('AI_MODEL', m); return out; }
-    if (out.error === 'model_missing') continue;
+    if (out.error === 'model_missing' || out.error === 'quota') continue;
+    if (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500)) continue;
+    return out;
+  }
+  return out;
+}
+
+/* نفس فكرة aiCallBusy_ بس لكلام حر (aiPlan) */
+function aiPlanBusy_(key, text, hint, first) {
+  var list = AI_CHAIN;
+  var out = first;
+  for (var i = 0; i < list.length; i++) {
+    var m = String(list[i] || '');
+    if (!m || m === aiModel_()) continue;
+    out = aiPlanCall_(key, m, text, hint);
+    if (out.ok) { aiProps_().setProperty('AI_MODEL', m); return out; }
+    if (out.error === 'model_missing' || out.error === 'quota') continue;
     if (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500)) continue;
     return out;
   }
@@ -645,7 +675,7 @@ function aiRead_(req) {
   if (!/^image\/(jpeg|png|webp)$/.test(mime)) mime = 'image/jpeg';
 
   var out = aiCall_(key, aiModel_(), mode, data, mime);
-  if (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500)) {
+  if (out.error === 'quota' || (out.error === 'google_error' && (out.code === 503 || out.code === 429 || out.code === 500))) {
     out = aiCallBusy_(key, mode, data, mime, out);
   }
   if (out.error === 'model_missing') {
