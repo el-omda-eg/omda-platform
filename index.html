@@ -485,7 +485,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-22T03-45Z";
+var BUILD="2026-12-22T03-55Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -739,7 +739,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-22T03-45Z";
+  var BUILD="2026-12-22T03-55Z";
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
@@ -2211,8 +2211,9 @@ window.addEventListener("load",function(){
       if (m) out.group = cutAt(m[1], KW.stop.concat(['جاب', 'في']));
     }
 
-    /* الكود: أول رقم في الكلام */
-    var nums = t.match(/\d{1,6}/g) || [];
+    /* الكود: أول رقم في الكلام، بعد ما نشيل الدرجات (زي «18 من 20») */
+    var noScores = t.replace(/\d{1,3}\s*(?:من|علي|\/)\s*\d{1,3}/g, ' ');
+    var nums = noScores.match(/\d{1,6}/g) || [];
     if (nums.length) out.code = nums[0];
 
     /* الصف */
@@ -2645,6 +2646,44 @@ window.addEventListener("load",function(){
     return bits.join('، ') + '.';
   }
 
+  /* كلام حر -> الموديل -> نفس كارت المراجعة (ومفيش أي كتابة قبل «تمام») */
+  function askAI(text) {
+    state.cmd = null;
+    state.err = '';
+    state.busy = true;
+    render();
+    authed({ action: 'aiPlan', text: text, hint: { groups: state.groups || [] } }).then(function (r) {
+      state.busy = false;
+      if (!r || !r.ok || !r.action || r.action.action === 'none') {
+        state.err = 'مش فاهم الأمر ده. جرب: «ضيف الطالب …»، «رقم ١١ في مجموعة … جاب ١٨ في الواجب»، «رقم ١١ ده بتاع مين».';
+        render();
+        return;
+      }
+      var a = r.action;
+      var aiCmd = {
+        kind: a.action, code: String(a.code || '').replace(/[^0-9]/g, ''), name: String(a.name || ''),
+        phone: String(a.phone || '').replace(/[^0-9]/g, ''), parent: String(a.parent || '').replace(/[^0-9]/g, ''),
+        group: String(a.group || ''), grade: String(a.grade || ''), hw: String(a.hw || ''), exam: String(a.exam || ''),
+        raw: text.trim(), ai: true
+      };
+      if ((aiCmd.kind === 'add' || aiCmd.kind === 'grades' || aiCmd.kind === 'lookup' || aiCmd.kind === 'read') && !aiCmd.code && !aiCmd.name) {
+        state.err = 'فهمت إنك بتتكلم عن طالب، بس مفيش كود ولا اسم واضح.';
+        render();
+        return;
+      }
+      state.cmd = aiCmd;
+      state.pending = (aiCmd.kind === 'add' || aiCmd.kind === 'grades');
+      state.applyMsg = null;
+      render();
+      if (aiCmd.kind === 'lookup') speak('تمام');
+      if (aiCmd.kind === 'read') { var tx = readText(aiCmd); if (tx) speak(tx); }
+    }).catch(function () {
+      state.busy = false;
+      state.err = 'مقدرتش أفهم الأمر (مشكلة في الاتصال).';
+      render();
+    });
+  }
+
   function handle(text) {
     state.err = '';
     state.answer = null;
@@ -2662,48 +2701,13 @@ window.addEventListener("load",function(){
     }
 
     var cmd = parseCommand(text, { groups: state.groups || [] });
-    if (!cmd.kind) {
-      /* مش من الأوامر المعروفة: لو الجهاز مفوّض، بنسأل الموديل يفهمها */
-      if (state.info && state.info.ai) {
-        state.cmd = null;
-        state.err = '';
-        state.busy = true;
-        render();
-        authed({ action: 'aiPlan', text: text, hint: { groups: state.groups || [] } }).then(function (r) {
-          state.busy = false;
-          if (!r || !r.ok || !r.action || r.action.action === 'none') {
-            state.err = 'مش فاهم الأمر ده. جرب: «ضيف الطالب …»، «رقم ١١ في مجموعة … جاب ١٨ في الواجب»، «رقم ١١ ده بتاع مين».';
-            render();
-            return;
-          }
-          var a = r.action;
-          var aiCmd = {
-            kind: a.action, code: String(a.code || '').replace(/[^0-9]/g, ''), name: String(a.name || ''),
-            phone: String(a.phone || '').replace(/[^0-9]/g, ''), parent: String(a.parent || '').replace(/[^0-9]/g, ''),
-            group: String(a.group || ''), grade: String(a.grade || ''), hw: String(a.hw || ''), exam: String(a.exam || ''),
-            raw: text.trim(), ai: true
-          };
-          state.cmd = aiCmd;
-          state.pending = (aiCmd.kind === 'add' || aiCmd.kind === 'grades');
-          state.applyMsg = null;
-          render();
-          if (aiCmd.kind === 'lookup') speak('تمام');
-          if (aiCmd.kind === 'read') { var tx = readText(aiCmd); if (tx) speak(tx); }
-        }).catch(function () {
-          state.busy = false;
-          state.err = 'مقدرتش أفهم الأمر (مشكلة في الاتصال).';
-          render();
-        });
-        return;
-      }
+    if (!cmd.kind || ((cmd.kind === 'add' || cmd.kind === 'grades' || cmd.kind === 'lookup' || cmd.kind === 'read') && !cmd.code && !cmd.name)) {
+      /* مش من الأوامر المعروفة (أو ناقص): لو الجهاز مفوّض، الموديل يفهمها */
+      if (state.info && state.info.ai) { askAI(text); return; }
       state.cmd = null;
-      state.err = 'مش فاهم الأمر ده. جرب: «ضيف الطالب …»، «رقم ١١ في مجموعة … جاب ١٨ في الواجب»، «رقم ١١ ده بتاع مين».';
-      render();
-      return;
-    }
-    if ((cmd.kind === 'add' || cmd.kind === 'grades' || cmd.kind === 'lookup' || cmd.kind === 'read') && !cmd.code && !cmd.name) {
-      state.cmd = null;
-      state.err = 'مفيش كود ولا اسم واضح في الكلام.';
+      state.err = cmd.kind
+        ? 'مفيش كود ولا اسم واضح في الكلام.'
+        : 'مش فاهم الأمر ده. جرب: «ضيف الطالب …»، «رقم ١١ في مجموعة … جاب ١٨ في الواجب»، «رقم ١١ ده بتاع مين».';
       render();
       return;
     }
