@@ -346,11 +346,16 @@ function aiBump_() { aiProps_().setProperty('AI_USED_' + aiDay_(), String(aiUsed
 
 /* قايمة الموديلات من جوجل. بترجع null لو الشبكة/المفتاح مش سامحين. */
 function aiListModels_(key) {
-  var res = UrlFetchApp.fetch(AI_BASE + '/models?pageSize=200', {
-    method: 'get',
-    headers: { 'x-goog-api-key': key },
-    muteHttpExceptions: true
-  });
+  var res;
+  try {
+    res = UrlFetchApp.fetch(AI_BASE + '/models?pageSize=200', {
+      method: 'get',
+      headers: { 'x-goog-api-key': key },
+      muteHttpExceptions: true
+    });
+  } catch (e) {
+    return { error: 'no_perm' };
+  }
   var code = res.getResponseCode();
   if (code !== 200) return { error: code };
   var j = {};
@@ -433,6 +438,10 @@ function aiCall_(key, model, mode, data, mime) {
       muteHttpExceptions: true
     });
   } catch (e) {
+    var em = String((e && e.message) || e || '');
+    if (em.indexOf('script.external_request') >= 0 || em.indexOf('UrlFetchApp') >= 0) {
+      return { ok: false, error: 'no_perm' };
+    }
     return { ok: false, error: 'google_unreachable' };
   }
   var code = res.getResponseCode();
@@ -449,10 +458,14 @@ function aiCall_(key, model, mode, data, mime) {
   var out = '';
   var steps = j.steps || [];
   for (var i = 0; i < steps.length; i++) {
-    if (String(steps[i] && steps[i].type) !== 'model_output') continue;
-    var c = steps[i].content || [];
+    var st = steps[i] || {};
+    if (String(st.type) === 'thought') continue;
+    var c = st.content || [];
     for (var k = 0; k < c.length; k++) {
-      if (String(c[k] && c[k].type) === 'text') out += String(c[k].text || '');
+      var part = c[k] || {};
+      var pt = String(part.type || 'text');
+      if (pt !== 'text') continue;
+      out += String(part.text || '');
     }
   }
   if (!out && j.candidates) {
