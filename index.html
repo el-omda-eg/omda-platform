@@ -532,7 +532,7 @@ react-dom/cjs/react-dom.production.min.js:
 </script>
 <script>(function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-26T01-55Z";
+var BUILD="2026-12-26T02-15Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -661,7 +661,7 @@ window.addEventListener("load",function(){
 </div>
 <script>
 (function(){
-  var DB="omda-snaps", STORE="snaps", MAX=4, WEEK=7*24*3600*1000;
+  var DB="omda-snaps", STORE="snaps", MAX=4, DAY=24*3600*1000, WEEK=24*3600*1000;
   var SKIP={"sc-lock.v1":1,"sc-backup-nudge.v1":1};
   function open(){
     return new Promise(function(res,rej){
@@ -772,10 +772,28 @@ window.addEventListener("load",function(){
     var n=document.getElementById("omda-snaps-now");
     if(n)n.onclick=function(){msg("باخد نسخة…",true);snapshot().then(function(){msg("تم ✓",true);return refresh()}).catch(function(){msg("مقدرتش آخد نسخة.",false)})};
     // weekly automatic snapshot, a few seconds after the app settles
+    /* آخر لمسة من المستخدم: مش بناخد النسخة واحنا في نص شاشة أو في نص كتابة */
+    var lastAct=Date.now();
+    ['click','keydown','input','touchstart','scroll','pointerdown'].forEach(function(t){
+      document.addEventListener(t,function(){lastAct=Date.now()},true);
+    });
+    function busy(){
+      try{
+        if(document.visibilityState==='hidden')return false;
+        if(Date.now()-lastAct<60000)return true;
+        var a=document.activeElement;
+        if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName))return true;
+        if(document.querySelector('#omda-wipe-modal,[role="dialog"]'))return true;
+      }catch(e){}
+      return false;
+    }
     function maybe(){
       all().then(function(list){
         list=list.filter(function(r){return (r.bytes||0)>0});
-        if(!list.length||Date.now()-list[0].ts>WEEK)snapshot().catch(function(){});
+        if(!list.length||Date.now()-list[0].ts>DAY){
+          if(busy()){ setTimeout(maybe, 45000); return; }   /* مشغول: نستنى دقيقة هادية */
+          snapshot().catch(function(){});
+        }
       }).catch(function(){});
     }
     setTimeout(maybe,6000);
@@ -786,7 +804,7 @@ window.addEventListener("load",function(){
 </script>
 <script>
 (function(){
-  var BUILD="2026-12-26T01-55Z";
+  var BUILD="2026-12-26T02-15Z";
   var pill=null;
   function showPill(build){
     var label = (typeof build === "string" && build.indexOf("—") >= 0) ? build : "في تحديث جديد للمنصة — دوس هنا";
@@ -4597,6 +4615,98 @@ window.addEventListener("load",function(){
   setInterval(place, 900);
   try { new MutationObserver(function () { setTimeout(place, 60); }).observe(document.body, { childList: true, subtree: true }); } catch (e) {}
   document.addEventListener('DOMContentLoaded', function () { setTimeout(place, 1200); });
+})();
+</script>
+
+<script>
+/* الحفظ التلقائي: أي تغيير في الطلبة بيتزامن لوحده بعد ثواني، والشريط الصغير بيقول الحالة.
+   لو النت وقع، التغيير بيفضل في الطابور وبيترفع لوحده لما يرجع. */
+(function () {
+  'use strict';
+  var CHIP = 'omda-autosync-chip';
+  var DELAY = 4000;
+  var timer = null, hideT = null, busy = false;
+
+  function cfg() {
+    try { return JSON.parse(localStorage.getItem('omda-sync.v1') || 'null'); } catch (e) { return null; }
+  }
+  function configured() { var c = cfg(); return !!(c && c.url && c.deviceId && c.key); }
+  function owner() { try { return !window.OmdaGate || !window.OmdaGate.isOwner || window.OmdaGate.isOwner(); } catch (e) { return false; } }
+  function locked() { try { return window.OmdaGate && window.OmdaGate.locked ? window.OmdaGate.locked() : false; } catch (e) { return false; } }
+
+  function chip() {
+    var el = document.getElementById(CHIP);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = CHIP;
+      el.setAttribute('dir', 'rtl');
+      el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:84px;z-index:2147483000;' +
+        'padding:5px 12px;border-radius:999px;font:inherit;font-size:12px;font-weight:700;' +
+        'display:none;pointer-events:none;box-shadow:0 3px 12px rgba(0,0,0,.35);border:1px solid transparent';
+      document.body.appendChild(el);
+    }
+    return el;
+  }
+  function show(text, tone) {
+    var el = chip();
+    if (locked() || !owner()) { el.style.display = 'none'; return; }
+    el.textContent = text;
+    if (tone === 'ok') { el.style.background = '#0e6b5f'; el.style.color = '#eafff9'; el.style.borderColor = '#14897a'; }
+    else if (tone === 'wait') { el.style.background = '#3a2a10'; el.style.color = '#ffe6b8'; el.style.borderColor = '#8a6a1f'; }
+    else { el.style.background = '#2a2f33'; el.style.color = '#cfd8dc'; el.style.borderColor = '#4a5459'; }
+    el.style.display = 'block';
+    clearTimeout(hideT);
+    if (tone === 'ok') hideT = setTimeout(function () { el.style.display = 'none'; }, 2600);
+    if (tone === 'off') hideT = setTimeout(function () { el.style.display = 'none'; }, 4500);
+  }
+
+  function run() {
+    if (busy) return;
+    if (!window.OmdaSync || !window.OmdaSync.syncNow) return;
+    if (!navigator.onLine) { show('مش متصل — هيتحفظ لما النت يرجع', 'off'); return; }
+    busy = true;
+    show('بيتحفظ…', 'wait');
+    Promise.resolve().then(function () { return window.OmdaSync.syncNow(); }).then(function (r) {
+      busy = false;
+      show('اتحفظ ✓', 'ok');
+      if (r && r.reload) {
+        try {
+          if (window.omdaUpdateNotice) window.omdaUpdateNotice('في تحديث من جهاز تاني — دوس هنا');
+        } catch (e) {}
+      }
+    }).catch(function () {
+      busy = false;
+      show('مقدرتش أوصل للسيرفر — هيعيد لوحده', 'off');
+    });
+  }
+
+  function schedule() {
+    if (busy) return;
+    if (!configured()) return;
+    clearTimeout(timer);
+    show('بيتحفظ…', 'wait');
+    timer = setTimeout(run, DELAY);
+  }
+
+  /* بنلقط الكتابة على التخزين في نفس التاب (حدث storage مبيوصلش لنفس التاب) */
+  try {
+    var orig = localStorage.setItem.bind(localStorage);
+    localStorage.setItem = function (k, v) {
+      orig(k, v);
+      if (busy) return;
+      if (typeof k === 'string' && k.indexOf('sc-') === 0 &&
+          k !== 'sc-lock.v1' && k !== 'sc-backup-nudge.v1' && k !== 'sc-sync-q.v1' &&
+          k.indexOf('sc-snaps') !== 0) {
+        schedule();
+      }
+    };
+  } catch (e) {}
+
+  window.addEventListener('online', function () { if (configured()) setTimeout(run, 2000); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && configured()) { /* بس لو فيه تغيير معلق */ } });
+
+  setInterval(function () { var el = document.getElementById(CHIP); if (el && (locked() || !owner())) el.style.display = 'none'; }, 1500);
+  window.OmdaAutoSync = { run: run, schedule: schedule };
 })();
 </script>
 </body>
