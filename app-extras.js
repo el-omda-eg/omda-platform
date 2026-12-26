@@ -263,5 +263,29 @@
   }
   setInterval(clearWipeMarkerIfDone, 20000);
 
+  /* أي فشل في الحفظ لازم يبان: مفيش حفظ بيسكت */
+  try {
+    var _fail = window.OmdaStorageFail;
+    window.OmdaStorageFail = function (kind) {
+      try { if (_fail) _fail(kind); } catch (e) {}
+      try {
+        var b = document.getElementById('omda-save-fail');
+        if (!b) {
+          b = document.createElement('div');
+          b.id = 'omda-save-fail';
+          b.setAttribute('dir', 'rtl');
+          b.style.cssText = 'position:fixed;left:10px;right:10px;bottom:10px;z-index:2147483600;background:#7a1f1f;color:#fff;border-radius:12px;padding:10px 14px;font:inherit;font-size:14px;font-weight:700;display:flex;gap:10px;align-items:center;justify-content:space-between;box-shadow:0 6px 20px rgba(0,0,0,.4)';
+          document.body.appendChild(b);
+        }
+        b.textContent = (kind === 'cap')
+          ? 'وصلت للحد الأقصى: ٢٠٠٠ طالب. التغيير الجديد مش متحفظ.'
+          : 'مقدرتش أحفظ التغيير على الجهاز. اللي عملته دلوقتي مش محفوظ — اعمل نسخة احتياطية وجرّب تاني.';
+        b.style.display = 'flex';
+        clearTimeout(b._t);
+        b._t = setTimeout(function () { b.style.display = 'none'; }, 12000);
+      } catch (e) {}
+    };
+  } catch (e) {}
+
   window.OmdaAutoSync = { run: run, schedule: schedule, clearWipeMarker: clearWipeMarkerIfDone };
 })();
