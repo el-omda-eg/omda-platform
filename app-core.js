@@ -1,6 +1,6 @@
 (function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-26T15-10Z";
+var BUILD="2026-12-26T15-15Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -250,7 +250,7 @@ window.addEventListener("load",function(){
 ;
 
 (function(){
-  var BUILD="2026-12-26T15-10Z";
+  var BUILD="2026-12-26T15-15Z";
   var pill=null;
   function showPill(build){
     var label = (typeof build === "string" && build.indexOf("—") >= 0) ? build : "في تحديث جديد للمنصة — دوس هنا";
