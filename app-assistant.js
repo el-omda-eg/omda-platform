@@ -1,0 +1,2856 @@
+
+/* =====================================================================
+   المساعد الذكي — يقرا صورة كشف الطلبة أو كشف الدرجات ويرجّعها جاهزة
+   للصق في «استيراد طلبة» أو «دفعة واحدة».
+   ---------------------------------------------------------------------
+   المفتاح مش هنا: بيتحفظ في خصائص سيرفر Apps Script بتاع محمد،
+   والصفحة بتكلم السيرفر وهو اللي بيكلم جوجل.
+   ===================================================================== */
+(function () {
+  var CFG_KEY = 'omda-sync.v1';
+  var GRADE_KEY = 'sc-last-grade.v1';
+  var GW_WANT = 'ai-2';
+
+  var GRADES = { '1': 'الصف الأول الإعدادي', '2': 'الصف الثاني الإعدادي', '3': 'الصف الثالث الإعدادي' };
+  var NO_TAKEN = 'لم يمتحن';
+
+  /* ------------------------------------------------------- تخزين وأرقام */
+  function lsGet(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  function cfg() { return lsGet(CFG_KEY, null); }
+
+  function lat(s) {
+    return String(s == null ? '' : s)
+      .replace(/[\u0660-\u0669]/g, function (c) { return String(c.charCodeAt(0) - 1632); })
+      .replace(/[\u06F0-\u06F9]/g, function (c) { return String(c.charCodeAt(0) - 1776); });
+  }
+  function sp(s) { return lat(s).replace(/\s+/g, ' ').trim(); }
+  function digits(s) { return lat(s).replace(/[^0-9]/g, ''); }
+  function ar(s) { return (String(s || '').match(/[\u0621-\u064A]/g) || []).length; }
+  function gradeCode(t) {
+    var x = sp(t).replace(/\s/g, '');
+    if (!x) return '';
+    if (/^(1|الأول|الاول|أول|اول)/.test(x)) return '1';
+    if (/^(2|الثاني|التاني|ثاني|تاني)/.test(x)) return '2';
+    if (/^(3|الثالث|التالت|ثالث|تالت)/.test(x)) return '3';
+    return '';
+  }
+
+  /* ------------------------------------------------------------ النقل */
+  function post(body) {
+    var c = cfg();
+    if (!c || !c.url) return Promise.reject(new Error('no-url'));
+    return fetch(c.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body),
+      redirect: 'follow'
+    }).then(function (r) { return r.json(); });
+  }
+  function authed(body) {
+    var c = cfg();
+    if (!c || !c.deviceId || !c.key) return Promise.reject(new Error('not-paired'));
+    body.device = c.deviceId;
+    body.key = c.key;
+    return post(body);
+  }
+
+  /* ============================================================ القراءة */
+  /* السيرفر بيرجع سطور بعلامة | — بنحوّلها لبيانات، وأي سطر مش مفهوم
+     بيتحول «مشكلة» وبيتعرض لمحمد بدل ما يتخمن. */
+
+  function splitLine(line) {
+    var t = String(line).replace(/\uFF5C/g, '|').replace(/\t/g, '|');
+    return t.split('|').map(function (x) { return sp(x); });
+  }
+
+  function isBadMarker(f) { return /^[؟?]/.test(f); }
+  function isHeaderRow(f) {
+    var a = sp(f[0]).replace(/\s/g, '');
+    return /^(كود|الكود|رقم|رقمالكشف|اسم|الاسم)$/.test(a) || /^(كود|الاسم)/.test(a);
+  }
+
+  function parseStudents(text) {
+    var out = { grade: '', group: '', rows: [], bad: [] };
+    String(text || '').split(/\r?\n/).forEach(function (raw) {
+      var line = String(raw).trim();
+      if (!line) return;
+      var f = splitLine(line);
+      if (isBadMarker(f[0])) { out.bad.push({ raw: line, why: sp(f[1]) || 'السطر مش مقروء' }); return; }
+      if (/^(صف|الصف)$/.test(sp(f[0]))) { out.grade = sp(f[1]); return; }
+      if (/^(مجموعة|مجموعه|جروب)$/.test(sp(f[0]))) { out.group = sp(f[1]); return; }
+      if (isHeaderRow(f)) return;
+      if (f.length < 2) { out.bad.push({ raw: line, why: 'السطر ناقص (مفيش فاصل |)' }); return; }
+      out.rows.push({
+        code: digits(f[0]),
+        name: sp(f[1]),
+        phone: digits(f[2]),
+        parent: digits(f[3]),
+        group: sp(f[4]),
+        time: sp(f[5])
+      });
+    });
+    return out;
+  }
+
+  function parseGrades(text) {
+    var out = { group: '', grade: '', rows: [], bad: [] };
+    String(text || '').split(/\r?\n/).forEach(function (raw) {
+      var line = String(raw).trim();
+      if (!line) return;
+      var f = splitLine(line);
+      if (isBadMarker(f[0])) { out.bad.push({ raw: line, why: sp(f[1]) || 'السطر مش مقروء' }); return; }
+      if (/^(مجموعة|مجموعه|جروب)$/.test(sp(f[0]))) { out.group = sp(f[1]); return; }
+      if (/^(صف|الصف)$/.test(sp(f[0]))) { out.grade = sp(f[1]); return; }
+      if (isHeaderRow(f)) return;
+      if (f.length < 2) { out.bad.push({ raw: line, why: 'السطر ناقص (مفيش فاصل |)' }); return; }
+      out.rows.push({ code: digits(f[0]), hw: sp(f[1]), exam: sp(f[2]) });
+    });
+    return out;
+  }
+
+  /* درجة: "" أو "-" (زي ما هي) أو لم يمتحن أو N أو N/M */
+  function cleanScore(v) {
+    var t = sp(v);
+    if (!t) return { v: '' };
+    if (/^[-—–·]$/.test(t)) return { v: '' };
+    if (/^لم\s*(يمتحن|يؤدي|يؤدى|يحضر)$/.test(t) || /^(غائب|غايب)$/.test(t)) return { v: NO_TAKEN };
+    var m = /^(\d{1,3})(?:\s*\/\s*(\d{1,3}))?$/.exec(t);
+    if (!m) return { bad: 'درجة مش مفهومة: ' + t };
+    var n = Number(m[1]), mx = m[2] ? Number(m[2]) : 0;
+    if (m[2] && (mx <= 0 || n > mx)) return { bad: 'الدرجة أكبر من النهائي: ' + t };
+    if (!m[2] && n > 100) return { bad: 'الدرجة كبيرة: ' + t };
+    return { v: m[2] ? (n + '/' + mx) : String(n) };
+  }
+
+  function codeKey(g, c) { return String(g || '').toLowerCase() + '|' + String(c || '').toLowerCase(); }
+
+  /* -------------------------------------------------- تحقق جدول الطلبة */
+  function validateStudents(rows, grade, existing) {
+    var ok = [], problems = [], warns = [];
+    var seen = {};
+    (existing || []).forEach(function (r) {
+      if (String(r.grade) !== String(grade)) return;
+      seen[codeKey(r.group, r.code || r.roll)] = true;
+    });
+    rows.forEach(function (r, i) {
+      var line = i + 1;
+      var why = '';
+      if (!r.code) why = 'مفيش كود';
+      else if (!/^\d{1,6}$/.test(r.code)) why = 'الكود مش أرقام';
+      else if (!r.name) why = 'مفيش اسم';
+      else if (ar(r.name) < 2) why = 'الاسم مش واضح';
+      if (!why) {
+        var k = codeKey(r.group, r.code);
+        if (seen[k]) why = 'الكود ' + r.code + ' موجود بالفعل في نفس المجموعة';
+        else { seen[k] = true; }
+      }
+      if (why) { problems.push({ raw: [r.code, r.name].join(' | '), why: why, line: line }); return; }
+      if (r.phone && !/^0?\d{8,12}$/.test(r.phone)) warns.push({ name: r.name, why: 'تليفون الطالب شكله غريب: ' + r.phone });
+      if (r.parent && !/^0?\d{8,12}$/.test(r.parent)) warns.push({ name: r.name, why: 'تليفون ولي الأمر شكله غريب: ' + r.parent });
+      if (!r.group) warns.push({ name: r.name, why: 'مفيش مجموعة' });
+      ok.push(r);
+    });
+    return { ok: ok, problems: problems, warns: warns };
+  }
+
+  function studentBlock(rows) {
+    return rows.map(function (r) {
+      var f = [r.code, r.name, r.phone, r.parent, r.group, r.time];
+      while (f.length && !f[f.length - 1]) f.pop();
+      return f.join('، ');
+    }).join('\n');
+  }
+
+  /* -------------------------------------------------- تحقق درجات الدفعة */
+  function resolveStudent(students, code) {
+    var c = String(code).replace(/^0+/, '') || '0';
+    for (var i = 0; i < students.length; i++) {
+      var s = students[i];
+      var a = String(s.code || '').replace(/^0+/, '') || '0';
+      var b = String(s.roll || '').replace(/^0+/, '') || '0';
+      if (a === c || b === c) return s;
+    }
+    return null;
+  }
+
+  function validateGrades(rows, students) {
+    var ok = [], problems = [], warns = [], seen = {};
+    rows.forEach(function (r, i) {
+      var line = i + 1;
+      if (!r.code) { problems.push({ raw: r.code + ' | ' + r.hw + ' | ' + r.exam, why: 'مفيش كود', line: line }); return; }
+      var st = resolveStudent(students, r.code);
+      if (!st) { problems.push({ raw: r.code + ' | ' + r.hw + ' | ' + r.exam, why: 'مفيش طالب بالكود ' + r.code + ' في المجموعة دي', line: line }); return; }
+      if (seen[st.id || st.code]) { problems.push({ raw: r.code, why: 'الطالب مكرر في نفس الصورة', line: line }); return; }
+      var h = cleanScore(r.hw), e = cleanScore(r.exam);
+      if (h.bad) { problems.push({ raw: r.code + ' | ' + r.hw, why: 'درجة الواجب ' + h.bad, line: line }); return; }
+      if (e.bad) { problems.push({ raw: r.code + ' | ' + r.exam, why: 'درجة الامتحان ' + e.bad, line: line }); return; }
+      if (!h.v && !e.v) { problems.push({ raw: r.code, why: 'مفيش أي درجة في السطر', line: line }); return; }
+      seen[st.id || st.code] = true;
+      ok.push({ code: r.code, hw: h.v, exam: e.v, name: st.name || '' });
+    });
+    return { ok: ok, problems: problems, warns: warns };
+  }
+
+  function gradeBlock(group, rows) {
+    var out = [];
+    if (group && !/[-\u2013\u2014\/]/.test(group)) out.push('مجموعة ' + group);
+    rows.forEach(function (r) {
+      out.push([r.code, r.hw || '-', r.exam || '-'].join('\t'));
+    });
+    return out.join('\n');
+  }
+
+  /* ============================================================== الصورة */
+  function fileToImage(file) {
+    return new Promise(function (res, rej) {
+      var fr = new FileReader();
+      fr.onerror = function () { rej(new Error('read')); };
+      fr.onload = function () {
+        var img = new Image();
+        img.onerror = function () { rej(new Error('decode')); };
+        img.onload = function () {
+          try {
+            var MAX = 1600;
+            var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+            if (!w || !h) { rej(new Error('decode')); return; }
+            var k = Math.min(1, MAX / Math.max(w, h));
+            var cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
+            var cv = document.createElement('canvas');
+            cv.width = cw; cv.height = ch;
+            var cx = cv.getContext('2d');
+            cx.fillStyle = '#fff'; cx.fillRect(0, 0, cw, ch);
+            cx.drawImage(img, 0, 0, cw, ch);
+            var url = cv.toDataURL('image/jpeg', 0.85);
+            res({ dataUrl: url, b64: url.slice(url.indexOf(',') + 1) });
+          } catch (e) { rej(e); }
+        };
+        img.src = String(fr.result);
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  /* ================================================================= UI */
+  var el = function (tag, attrs, kids) {
+    var n = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (k === 'text') n.textContent = attrs[k];
+      else if (k === 'html') n.innerHTML = attrs[k];
+      else if (k === 'style') n.setAttribute('style', attrs[k]);
+      else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), attrs[k]);
+      else n.setAttribute(k, attrs[k]);
+    }
+    (kids || []).forEach(function (c) { if (c) n.appendChild(c); });
+    return n;
+  };
+
+  var CSS = 'position:fixed;inset:0;z-index:2147483000;background:#061a1d;color:#eaf7f4;' +
+    'font-family:inherit;direction:rtl;overflow-y:auto;padding:16px 14px 28px;display:flex;flex-direction:column;gap:12px';
+  var BTN = 'min-height:48px;border-radius:14px;border:1px solid #2dd4bf;background:rgba(45,212,191,.12);' +
+    'color:#5eead4;font:inherit;font-weight:700;padding:0 16px;cursor:pointer';
+  var BTN2 = BTN + ';background:#14b8a6;color:#04211f';
+  var BTN3 = BTN + ';border-color:#64748b;color:#94a3b8;background:transparent';
+  var INP = 'min-height:48px;border-radius:12px;border:1px solid #1f5f59;background:#0b2f2d;color:#eaf7f4;' +
+    'font:inherit;padding:0 12px;width:100%;box-sizing:border-box';
+  var P = 'margin:0;line-height:1.7;font-size:15px;color:#cfe9e4';
+  var SM = 'margin:0;line-height:1.6;font-size:13px;color:#8fb8b2';
+  var H = 'margin:0;font-size:18px;font-weight:800';
+
+  var root = null, state = {}, photo = null, busy = false, lastBlock = '', pickError = '';
+
+  function close() { if (root && root.parentNode) root.parentNode.removeChild(root); root = null; }
+  function note(t, s) { return el('p', { style: s || P, text: t }); }
+  function head(title, back) {
+    var row = el('div', { style: 'display:flex;align-items:center;gap:8px' }, [
+      el('button', { style: BTN + ';flex:none', text: '✕', onclick: close }),
+      el('h2', { style: H + ';flex:1', text: title })
+    ]);
+    if (back) row.insertBefore(el('button', { style: BTN + ';flex:none', text: '‹', onclick: back }), row.firstChild);
+    return row;
+  }
+  function msg(t, ok) { return el('p', { style: P + ';color:' + (ok ? '#5eead4' : '#fca5a5'), text: t }); }
+  function card(kids) {
+    return el('div', { style: 'border:1px solid rgba(94,234,212,.22);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px;background:rgba(255,255,255,.03)' }, kids);
+  }
+  function copyText(txt) {
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(txt);
+    return new Promise(function (res, rej) {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = txt; ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, txt.length);
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) res(); else rej(new Error('copy'));
+      } catch (e) { rej(e); }
+    });
+  }
+
+  function open() {
+    close();
+    root = el('div', { style: CSS, dir: 'rtl', id: 'omda-ai-screen' });
+    document.body.appendChild(root);
+    state = { step: 'boot', mode: 'students', grade: '', group: '', info: null };
+    photo = null; pickError = ''; busy = false;
+    render();
+    boot();
+  }
+
+  function render() {
+    if (!root) return;
+    root.innerHTML = '';
+    if (state.step === 'boot') { root.appendChild(head('المساعد الذكي')); root.appendChild(note('بجرّب السيرفر…')); return; }
+    if (state.step === 'gate') return renderGate();
+    if (state.step === 'version') return renderVersion();
+    if (state.step === 'key') return renderKey();
+    if (state.step === 'review' || state.step === 'applied' || state.step === 'applying') return renderApplied();
+    return renderHome();
+  }
+
+  function boot() {
+    var c = cfg();
+    if (!c || !c.url || !c.deviceId || !c.key) { state.step = 'gate'; render(); return; }
+    post({ action: 'hello' }).then(function (r) {
+      if (!r || !r.ok) { state.step = 'gate'; state.err = 'الرابط مش شغال'; render(); return; }
+      if (r.gw !== GW_WANT) { state.step = 'version'; render(); return; }
+      return authed({ action: 'aiStatus' }).then(function (s) {
+        if (!s || !s.ok) {
+          state.step = s && s.error === 'unauthorized' ? 'gate' : 'key';
+          state.err = s && s.error === 'unauthorized' ? 'الجهاز مش مربوط صح. ادخل من شاشة المزامنة.' : '';
+          render(); return;
+        }
+        state.info = s;
+        state.step = s.hasKey ? 'home' : 'key';
+        render();
+      });
+    }).catch(function () { state.step = 'gate'; state.err = 'مش عارف أوصل للسيرفر'; render(); });
+  }
+
+  function renderGate() {
+    root.appendChild(head('المساعد الذكي'));
+    root.appendChild(card([
+      note('المساعد الذكي بيشتغل من سيرفرك (Apps Script)، فلازم المزامنة تكون متظبطة الأول.'),
+      state.err ? msg(state.err, false) : null,
+      el('button', {
+        style: BTN2, text: 'افتح شاشة المزامنة',
+        onclick: function () { close(); if (window.OmdaSync && window.OmdaSync.open) window.OmdaSync.open(); }
+      })
+    ]));
+  }
+
+  function renderVersion() {
+    root.appendChild(head('السيرفر قديم'));
+    var out2 = el('div');
+    root.appendChild(card([
+      note('السيرفر اللي عندك مش فيه المساعد الذكي. لازم تلزق نسخة الكود الجديدة:'),
+      note('١) اضغط «انسخ كود السيرفر» تحت.', SM),
+      note('٢) افتح script.google.com → مشروعك → اختار الكل (Select all) وامسح → الصق → احفظ.', SM),
+      note('٣) Deploy → Manage deployments → ✏️ → Version: New version → Deploy.', SM),
+      note('الخطوات دي مش بتمسح بياناتك ولا مفاتيح أجهزتك.', SM),
+      el('button', {
+        style: BTN2, text: 'انسخ كود السيرفر',
+        onclick: function () {
+          copyText(window.GATEWAY || '').then(function () {
+            out2.innerHTML = '';
+            out2.appendChild(msg('اتنسخ ✓ — الصقه في محرر Apps Script بدل القديم، وبعدها Deploy → New version.', true));
+          }).catch(function () {
+            out2.innerHTML = '';
+            out2.appendChild(msg('مقدرتش أنسخ لوحدي. جرب من كروم.', false));
+          });
+        }
+      }),
+      out2,
+      el('button', {
+        style: BTN3, text: 'افتح شاشة المزامنة',
+        onclick: function () { close(); if (window.OmdaSync && window.OmdaSync.open) window.OmdaSync.open(); }
+      })
+    ]));
+  }
+
+  function renderKey() {
+    root.appendChild(head('مفتاح المساعد'));
+    var inp = el('input', { style: INP + ';direction:ltr;text-align:left', placeholder: 'AIza…', autocomplete: 'off', spellcheck: 'false' });
+    var out = el('div');
+    root.appendChild(card([
+      note('المساعد محتاج مفتاح من جوجل (مجاني) عشان يقرا الصور. بيتعمل مرة واحدة، وبيتحفظ في سيرفرك انت — مش في الصفحة.'),
+      note('١) افتح من كروم: aistudio.google.com/apikey', SM),
+      note('٢) اضغط Create API key واختار حسابك.', SM),
+      note('٣) انسخ المفتاح (بيبدأ بـ AIza) والصقه تحت.', SM),
+      inp,
+      el('button', {
+        style: BTN2, text: 'احفظ المفتاح',
+        onclick: function () {
+          var k = inp.value.trim();
+          if (k.length < 20) { out.innerHTML = ''; out.appendChild(msg('المفتاح قصير. اتأكد إنك نسخته كله.', false)); return; }
+          out.innerHTML = ''; out.appendChild(note('بتأكد من المفتاح مع جوجل…'));
+          authed({ action: 'aiKey', apiKey: k }).then(function (r) {
+            out.innerHTML = '';
+            if (r && r.ok) {
+              inp.value = '';
+              out.appendChild(msg('المفتاح اتحفظ واتأكد ✓', true));
+              setTimeout(function () { state.step = 'home'; render(); }, 900);
+              return;
+            }
+            var m = {
+              key_rejected: 'جوجل رفضت المفتاح ده. اتأكد إنك نسخته كامل وجرب تاني.',
+              bad_key: 'شكل المفتاح مش صح.',
+              google_unreachable: 'مش عارف أوصل لجوجل من السيرفر. جرب تاني بعد شوية.',
+              not_admin: 'المفتاح بيتحفظ من جهاز محمد الأساسي بس.',
+              no_perm: 'السيرفر مش متصرّح له يكلم جوجل. محتاج إذن جديد من صاحب المشروع.'
+            };
+            out.appendChild(msg(m[r && r.error] || ('مقدرتش أحفظ المفتاح (' + (r && r.error) + ').'), false));
+          }).catch(function (e) { out.innerHTML = ''; out.appendChild(msg('مقدرتش أكلم السيرفر (' + e.message + ').', false)); });
+        }
+      }),
+      out
+    ]));
+    root.appendChild(note('الصورة بتروح لجوجل (Gemini) ومعاها مفتاحك، ومش بتتخزن على سيرفرك.', SM));
+  }
+
+  function gradeSelect() {
+    var cur = state.grade || lsGet(GRADE_KEY, '1') || '1';
+    if (cur === '1' || cur === '2' || cur === '3') { /* ok */ } else cur = '1';
+    var sel = el('select', {
+      style: INP, 'aria-label': 'الصف',
+      onchange: function () { state.grade = sel.value; state.group = ''; lsSet(GRADE_KEY, sel.value); render(); }
+    });
+    ['1', '2', '3'].forEach(function (g) {
+      var o = el('option', { value: g, text: GRADES[g] });
+      if (String(cur) === g) o.selected = true;
+      sel.appendChild(o);
+    });
+    state.grade = String(cur);
+    return sel;
+  }
+
+  function groupSelect(students) {
+    var groups = [];
+    students.forEach(function (s) {
+      if (String(s.grade) !== String(state.grade)) return;
+      var g = String(s.group || '').trim();
+      if (g && groups.indexOf(g) < 0) groups.push(g);
+    });
+    groups.sort(function (a, b) { return a.localeCompare(b, 'ar'); });
+    if (!groups.length) return note('مفيش مجموعات في الصف ده على الجهاز.', SM);
+    var sel = el('select', {
+      style: INP, 'aria-label': 'المجموعة',
+      onchange: function () { state.group = sel.value; render(); }
+    });
+    sel.appendChild(el('option', { value: '', text: 'اختار المجموعة' }));
+    groups.forEach(function (g) {
+      var o = el('option', { value: g, text: g });
+      if (state.group === g) o.selected = true;
+      sel.appendChild(o);
+    });
+    if (!state.group && groups.length === 1) state.group = groups[0];
+    return sel;
+  }
+
+  function renderHome() {
+    root.appendChild(head('المساعد الذكي'));
+    var info = state.info || {};
+    var body = [];
+
+    body.push(note('صوّر الكشف بخط واضح، والمساعد يرجّعلك الجدول جاهز للصق.'));
+    body.push(el('div', { style: 'display:flex;gap:8px' }, [
+      el('button', {
+        style: (state.mode === 'students' ? BTN2 : BTN) + ';flex:1',
+        text: 'جدول طلبة',
+        onclick: function () { state.mode = 'students'; render(); }
+      }),
+      el('button', {
+        style: (state.mode === 'grades' ? BTN2 : BTN) + ';flex:1',
+        text: 'درجات',
+        onclick: function () { state.mode = 'grades'; render(); }
+      })
+    ]));
+
+    body.push(el('span', { style: SM, text: 'الصف' }));
+    body.push(gradeSelect());
+    if (state.mode === 'grades') {
+      body.push(el('span', { style: SM, text: 'المجموعة' }));
+      body.push(groupSelect(state.rowsCache || []));
+      if (state.rowsCache === undefined) {
+        body.push(note('بقرا طلبة الجهاز…', SM));
+        loadRows().then(function (rows) { state.rowsCache = rows; if (root && state.step === 'home') render(); });
+      }
+    }
+
+    var prev = el('div');
+    if (photo) {
+      prev.appendChild(el('img', { src: photo.dataUrl, style: 'width:100%;border-radius:12px;border:1px solid #1f5f59;display:block' }));
+      prev.appendChild(el('button', {
+        style: BTN3 + ';margin-top:8px;width:100%', text: 'امسح الصورة',
+        onclick: function () { photo = null; render(); }
+      }));
+    }
+    var fCam = el('input', { type: 'file', accept: 'image/*', capture: 'environment', style: 'display:none' });
+    var fGal = el('input', { type: 'file', accept: 'image/*', style: 'display:none' });
+    function onPick(e) {
+      var f = e.target.files && e.target.files[0];
+      if (!f) return;
+      pickError = '';
+      fileToImage(f).then(function (r) { photo = r; render(); })
+        .catch(function () { pickError = 'مقدرتش أقرا الصورة دي. جرب صورة تانية من الكاميرا.'; render(); });
+    }
+    fCam.addEventListener('change', onPick);
+    fGal.addEventListener('change', onPick);
+    prev.appendChild(el('div', { style: 'display:flex;gap:8px;margin-top:8px' }, [
+      el('button', { style: BTN + ';flex:1', text: 'صوّر', onclick: function () { fCam.click(); } }),
+      el('button', { style: BTN + ';flex:1', text: 'من المعرض', onclick: function () { fGal.click(); } })
+    ]));
+    prev.appendChild(fCam); prev.appendChild(fGal);
+    if (pickError) prev.appendChild(msg(pickError, false));
+    body.push(prev);
+
+    var ready = !!photo && !busy && (state.mode === 'students' || !!state.group);
+    var goOut = el('div');
+    body.push(el('button', {
+      style: BTN2 + ';width:100%' + (ready ? '' : ';opacity:.5'),
+      text: busy ? 'بقرا الصورة… يتيمه ١٠–٣٠ ثانية' : 'اقرأ الصورة',
+      onclick: function () { if (!ready) return; doRead(goOut); }
+    }));
+    body.push(goOut);
+    if (state.mode === 'grades' && !state.group) body.push(note('اختار المجموعة الأول — الدرجات بتتسجل على مجموعة واحدة.', SM));
+    if (state.err) body.push(msg(state.err, false));
+    body.push(note('الصورة بتروح لجوجل (Gemini) مع مفتاحك. النهاردة: ' + (info.used || 0) + ' من ' + (info.limit || 40) + '.', SM));
+    body.push(note('لو حاجة مش واضحة، المساعد بيسيبها فاضية ويقولك عليها في «مشاكل» — مش بيخمّن.', SM));
+
+    root.appendChild(card(body));
+  }
+
+  /* صفوف المنصة بتتخزن كمصفوفات — بنحولها لكائنات */
+  function toObj(r) {
+    if (!r || !Array.isArray(r)) return r || {};
+    return {
+      id: r[0], name: r[1], grade: r[2], phone: r[3], code: r[4], roll: r[9] || r[4],
+      parent: r[14], group: r[15],
+      att: parseInt(r[11] || '0', 36) || 0, pay: parseInt(r[12] || '0', 36) || 0
+    };
+  }
+  function loadRows() {
+    if (window.OmdaSync && window.OmdaSync.readRows) {
+      return window.OmdaSync.readRows().then(function (list) { return (list || []).map(toObj); }).catch(function () { return []; });
+    }
+    return Promise.resolve([]);
+  }
+
+  function doRead(out) {
+    busy = true;
+    state.err = '';
+    render();
+    var body = { action: 'aiRead', mode: state.mode, image: photo.b64, mime: 'image/jpeg' };
+    (state.rowsCache ? Promise.resolve(state.rowsCache) : loadRows()).then(function (rows) {
+      state.rowsCache = rows || [];
+      return authed(body);
+    }).then(function (r) {
+      busy = false;
+      if (!r || !r.ok) {
+        var m = {
+          no_key: 'مفيش مفتاح محفوظ. لازم تدخل المفتاح تاني.',
+          daily_limit: 'خلصت حد اليوم (' + (r && r.limit) + ' صورة). بكرة يرجع.',
+          key_rejected: 'جوجل رفضت المفتاح. اعمله مفتاح جديد والصقه تاني.',
+          quota: 'خلصت حصة النهاردة من المساعد الذكي عند جوجل. بترجع بكرة.',
+          busy: 'جوجل مشغولة دلوقتي. جرب تاني بعد شوية.',
+          google_error: 'جوجل مشغولة دلوقتي. جرب تاني بعد شوية.',
+          model_failed: 'الموديل وقف وهو بيقرا. جرب تاني.',
+          google_unreachable: 'مش قادر أوصل لجوجل من السيرفر. جرب تاني بعد شوية.',
+          image_too_big: 'الصورة كبيرة أوي. جرب صورة أصغر.',
+          image_too_small: 'الصورة فاضية. صوّر تاني.',
+          unauthorized: 'الجهاز مش مربوط. ادخل من شاشة المزامنة.',
+          model_missing: 'موديل القراءة مش متاح دلوقتي. جرب تاني.',
+          no_perm: 'السيرفر مش متصرّح له يكلم جوجل. محتاج إذن جديد من صاحب المشروع.'
+        };
+        state.err = m[r && r.error] || ('مقدرتش أقرا الصورة (' + (r && r.error) + ').');
+        if (r && r.error === 'no_key') state.step = 'key';
+        render();
+        return;
+      }
+      buildResult(r.text);
+    }).catch(function (e) {
+      busy = false;
+      state.err = 'مقدرتش أكلم السيرفر (' + e.message + '). جرب تاني.';
+      render();
+    });
+  }
+
+  function buildResult(text) {
+    var res;
+    if (state.mode === 'students') {
+      var p = parseStudents(text);
+      var gFrom = gradeCode(p.grade);
+      if (gFrom) { state.grade = gFrom; lsSet(GRADE_KEY, gFrom); }
+      if (p.group) {
+        p.rows.forEach(function (r) { if (!r.group) r.group = p.group; });
+      }
+      var v = validateStudents(p.rows, state.grade, state.rowsCache || []);
+      res = {
+        mode: 'students',
+        grade: state.grade,
+        gradeFromSheet: p.grade,
+        groupFromSheet: p.group,
+        ok: v.ok, problems: v.problems.concat(p.bad), warns: v.warns,
+        block: studentBlock(v.ok)
+      };
+    } else {
+      var pg = parseGrades(text);
+      var g2 = gradeCode(pg.grade);
+      if (g2) { state.grade = g2; lsSet(GRADE_KEY, g2); }
+      var students = (state.rowsCache || []).filter(function (s) {
+        return String(s.grade) === String(state.grade) && String(s.group || '').trim() === String(state.group).trim();
+      });
+      var vg = validateGrades(pg.rows, students);
+      res = {
+        mode: 'grades',
+        grade: state.grade,
+        group: state.group,
+        ok: vg.ok, problems: vg.problems.concat(pg.bad), warns: vg.warns,
+        block: gradeBlock(state.group, vg.ok)
+      };
+    }
+    lastBlock = res.block;
+    state.result = res;
+    state.undone = false;
+    state.applied = null;
+    applyResult(res);
+  }
+
+  function renderApplied() {
+    var r = state.result || { ok: [], problems: [], warns: [] };
+    var a = state.applied;
+    root.appendChild(head('المساعد الذكي', function () { state.step = 'home'; render(); }));
+
+    if (state.step === 'applying') {
+      root.appendChild(card([note('بسجّل في المنصة…', P)]));
+      return;
+    }
+
+    if (state.undone) {
+      root.appendChild(card([msg('اتلغى — البيانات رجعت زي ما كانت.', true)]));
+    } else if (!a) {
+      root.appendChild(card([note('مفيش حاجة اتسجلت.', P)]));
+    } else if (!a.ok) {
+      root.appendChild(card([
+        msg('مقدرتش أسجّل لوحده: ' + (a.why || 'مشكلة في الشاشة'), false),
+        note('الجدول جاهز تحت — افتح ' + (r.mode === 'students' ? '«استيراد طلبة»' : '«دفعة واحدة»') + ' والصقه.', SM)
+      ]));
+      if (r.ok && r.ok.length) {
+        var ta0 = el('textarea', {
+          readonly: 'readonly', rows: String(Math.min(12, Math.max(4, r.ok.length + 1))),
+          style: INP + ';min-height:110px;font-size:13px;line-height:1.6;direction:rtl;text-align:right;padding:10px;font-family:monospace'
+        });
+        ta0.value = r.block;
+        var out0 = el('div');
+        root.appendChild(card([ta0, el('button', {
+          style: BTN2, text: 'انسخ الجدول',
+          onclick: function () {
+            copyText(r.block).then(function () { out0.innerHTML = ''; out0.appendChild(msg('اتنسخ ✓', true)); })
+              .catch(function () { ta0.select(); out0.innerHTML = ''; out0.appendChild(msg('مقدرتش أنسخ لوحده.', false)); });
+          }
+        }), out0]));
+      }
+    } else {
+      var line = shortLine(r, a);
+      root.appendChild(card([
+        msg(line, true),
+        el('div', { style: 'display:flex;gap:8px;margin-top:8px' }, [
+          el('button', {
+            style: BTN3, text: 'تراجع',
+            onclick: function () { undoApplied(); }
+          })
+        ])
+      ]));
+    }
+
+    if (r.problems && r.problems.length) {
+      var list = el('div', { style: 'display:flex;flex-direction:column;gap:6px' });
+      r.problems.forEach(function (p) {
+        list.appendChild(el('div', {
+          style: 'border-inline-start:3px solid #fca5a5;padding:6px 8px;background:rgba(252,165,165,.07);border-radius:8px'
+        }, [
+          el('div', { style: 'font-size:14px;color:#ffd9d3', text: p.why }),
+          el('div', { style: 'font-size:12px;color:#8fb8b2;text-align:right', dir: 'auto', text: String(p.raw || '').slice(0, 60) })
+        ]));
+      });
+      root.appendChild(card([note('مشاكل — السطور دي مش هتتدخل، صلّحها بإيدك:', SM), list]));
+    }
+    if (r.warns && r.warns.length) {
+      root.appendChild(card([note('ملاحظات (اتسجلت زي ما هي):', SM)].concat(r.warns.slice(0, 8).map(function (w) {
+        return note('• ' + w.why + (w.name ? (' — ' + w.name) : ''), SM);
+      }))));
+    }
+
+    root.appendChild(el('div', { style: 'display:flex;gap:8px' }, [
+      el('button', {
+        style: BTN, text: 'صوّر تاني', onclick: function () {
+          photo = null; state.applied = null; state.undone = false; state.step = 'home'; state.err = ''; render();
+        }
+      }),
+      el('button', {
+        style: BTN3, text: 'من الأول', onclick: function () { close(); open(); }
+      })
+    ]));
+  }
+
+
+  function applyResult(res) {
+    if (!res || !res.ok || !res.ok.length) { state.step = 'applied'; render(); return; }
+    state.step = 'applying';
+    state.applied = null;
+    render();
+    var snap = snapshotData();
+    var run = res.mode === 'students'
+      ? applyStudents(res.grade, res.block)
+      : applyGrades(res.grade, res.group, res.block);
+    run.then(function (out) {
+      state.applied = {
+        ok: !!(out && out.ok),
+        why: (out && out.why) || '',
+        flash: (out && out.flash) || '',
+        undo: (out && out.undo) || null,
+        snap: snap,
+        count: res.ok.length
+      };
+      state.step = 'applied';
+      render();
+    }).catch(function (e) {
+      state.applied = { ok: false, why: 'حصلت مشكلة (' + (e && e.message) + ')', count: res.ok.length, snap: snap };
+      state.step = 'applied';
+      render();
+    });
+  }
+
+  function undoApplied() {
+    var a = state.applied || {};
+    if (a.undo) {
+      try { a.undo.click(); } catch (e) {}
+      state.undone = true;
+      state.step = 'applied';
+      render();
+      return;
+    }
+    if (!restoreData(a.snap || {})) {
+      state.applied = { ok: false, why: 'مقدرتش أرجّع. ارجع من نسخة احتياطية لو محتاج.', count: a.count };
+      render();
+      return;
+    }
+    state.undone = true;
+    render();
+    setTimeout(function () { location.reload(); }, 900);
+  }
+
+  function shortLine(r, a) {
+    var n = (a && a.count) || (r.ok ? r.ok.length : 0);
+    var num = arNum(n);
+    if (r.mode === 'students') {
+      return 'اتضاف ' + num + (n === 1 ? ' طالب' : ' طالب') + ' في ' + (GRADES[r.grade] || '—') + '.';
+    }
+    return 'اتسجلت درجات ' + num + (n === 1 ? ' طالب' : ' طالب') + ' في ' + (r.group ? 'مجموعة ' + r.group : (GRADES[r.grade] || '—')) + '.';
+  }
+
+  function arNum(n) {
+    var d = '٠١٢٣٤٥٦٧٨٩';
+    return String(n).replace(/[0-9]/g, function (x) { return d.charAt(Number(x)); });
+  }
+
+
+  /* ------------------------------------------------ التسجيل في المنصة مباشرة */
+  /* بنسجّل النتيجة في شاشات المنصة نفسها بدل ما نسلّمه جدول يلزقه. */
+
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function liveButtons() {
+    return Array.prototype.slice.call(document.querySelectorAll('button')).filter(function (b) {
+      return b.offsetParent !== null;
+    });
+  }
+  function btnHas(t) {
+    var bs = liveButtons();
+    for (var i = 0; i < bs.length; i++) if ((bs[i].innerText || '').trim().indexOf(t) >= 0) return bs[i];
+    return null;
+  }
+  function btnExact(t) {
+    var bs = liveButtons();
+    for (var i = 0; i < bs.length; i++) if ((bs[i].innerText || '').trim() === t) return bs[i];
+    return null;
+  }
+  function btnStarts(t) {
+    var bs = liveButtons(), hit = null;
+    for (var i = 0; i < bs.length; i++) if ((bs[i].innerText || '').trim().indexOf(t) === 0) hit = bs[i];
+    return hit;
+  }
+  function setArea(ta, v) {
+    var d = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+    d.set.call(ta, v);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  /* صورة من بيانات الطلبة على الجهاز — بترجع زي ما كانت لو ضغط «تراجع» */
+  var DATA_KEYS = ['sc-students.', 'sc-last-grade.'];
+  function isDataKey(k) {
+    for (var i = 0; i < DATA_KEYS.length; i++) if (k.indexOf(DATA_KEYS[i]) === 0) return true;
+    return false;
+  }
+  function snapshotData() {
+    var snap = {};
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && isDataKey(k)) snap[k] = localStorage.getItem(k);
+      }
+    } catch (e) {}
+    return snap;
+  }
+  function restoreData(snap) {
+    var now = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && isDataKey(k)) now.push(k);
+      }
+      now.forEach(function (k) { if (!(k in snap)) { try { localStorage.removeItem(k); } catch (e) {} } });
+      Object.keys(snap).forEach(function (k) { try { localStorage.setItem(k, snap[k]); } catch (e) {} });
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /* بيدوس على «تأكيد: …» بتاع المنصة ويرجّع نص اللي حصل */
+  function pressConfirm() {
+    var c = btnStarts('تأكيد');
+    if (!c) return { ok: false, why: 'مفيش زرار تأكيد في الشاشة' };
+    if (c.disabled) return { ok: false, why: 'زرار التأكيد مقفول — يمكن الصف مش متحدد' };
+    c.click();
+    return { ok: true };
+  }
+
+  /* كشف طلبة: استيراد طلبة → الصف → الجدول → تأكيد */
+  function applyStudents(grade, block) {
+    return Promise.resolve().then(async function () {
+      var cancel = btnExact('إلغاء');
+      if (cancel) { cancel.click(); await wait(400); }
+      var tab = btnHas('إضافة طالب');
+      if (!tab) return { ok: false, why: 'مش لاقي «إضافة طالب»' };
+      tab.click(); await wait(550);
+      var imp = btnHas('استيراد طلبة');
+      if (!imp) {
+        var back = btnExact('إلغاء');
+        if (back) { back.click(); await wait(450); imp = btnHas('استيراد طلبة'); }
+      }
+      if (!imp) return { ok: false, why: 'مش لاقي «استيراد طلبة»' };
+      imp.click(); await wait(550);
+      var radios = document.querySelectorAll('input[name="grade-import"]');
+      var idx = Number(grade) - 1;
+      if (!radios[idx]) return { ok: false, why: 'مش لاقي اختيار الصف' };
+      radios[idx].click(); await wait(400);
+      var ta = document.querySelector('textarea[aria-label="جدول الطلبة"]');
+      if (!ta) return { ok: false, why: 'مش لاقي خانة الجدول' };
+      setArea(ta, block); await wait(700);
+      var press = pressConfirm();
+      if (!press.ok) return press;
+      await wait(1500);
+      var flash = document.querySelector('.sc-scan-ok') || document.querySelector('.sc-flash-label');
+      var done = btnExact('تم');
+      if (done) { done.click(); await wait(400); }
+      return { ok: true, flash: flash ? (flash.innerText || '').trim() : '' };
+    });
+  }
+
+  /* درجات: التسجيل السريع → الصف → المجموعة → دفعة واحدة → الجدول → تأكيد */
+  function applyGrades(grade, group, block) {
+    block = String(block || '').split('\n').filter(function (l) {
+      return String(l).indexOf('مجموعة ') !== 0;
+    }).join('\n');
+    return Promise.resolve().then(async function () {
+      var cancel = btnExact('إلغاء');
+      if (cancel) { cancel.click(); await wait(400); }
+      var tab = btnHas('التسجيل السريع');
+      if (!tab) return { ok: false, why: 'مش لاقي «التسجيل السريع»' };
+      tab.click(); await wait(550);
+      var g = btnExact(GRADES[grade] || '');
+      if (g) { g.click(); await wait(450); }
+      var grp = btnExact('مجموعة ' + String(group || '')) || btnExact(String(group || ''));
+      if (grp) { grp.click(); await wait(450); }
+      var bulk = btnExact('دفعة واحدة');
+      if (!bulk) {
+        var back2 = btnExact('إلغاء');
+        if (back2) { back2.click(); await wait(450); bulk = btnExact('دفعة واحدة'); }
+      }
+      if (!bulk) return { ok: false, why: 'مش لاقي «دفعة واحدة»' };
+      bulk.click(); await wait(550);
+      var ta = document.querySelector('textarea[aria-label="درجات دفعة واحدة"]');
+      if (!ta) return { ok: false, why: 'مش لاقي خانة الدرجات' };
+      setArea(ta, block); await wait(700);
+      var press = pressConfirm();
+      if (!press.ok) return press;
+      await wait(1500);
+      var flash = document.querySelector('.sc-flash-label') || document.querySelector('.sc-scan-ok');
+      var undoBtn = document.querySelector('.sc-undo-att');
+      return { ok: true, flash: flash ? (flash.innerText || '').trim() : '', undo: undoBtn || null };
+    });
+  }
+
+
+  /* --------------------------------------------------------------- زر عائم */
+  function fab() {
+    if (document.getElementById('omda-ai-fab')) return;
+    var b = el('button', {
+      id: 'omda-ai-fab', title: 'المساعد الذكي',
+      style: 'position:fixed;left:60px;bottom:96px;z-index:2147482000;width:44px;height:44px;' +
+        'border-radius:50%;border:1px solid #2dd4bf;background:rgba(6,26,29,.92);color:#5eead4;font-size:19px;cursor:pointer',
+      text: '✨', onclick: open
+    });
+    document.body.appendChild(b); if (window.OmdaGate) window.OmdaGate.add(b);
+  }
+
+  window.OmdaAI = {
+    open: open,
+    parseStudents: parseStudents,
+    parseGrades: parseGrades,
+    validateStudents: validateStudents,
+    validateGrades: validateGrades,
+    studentBlock: studentBlock,
+    gradeBlock: gradeBlock,
+    cleanScore: cleanScore
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fab);
+  else fab();
+})();
+
+
+;
+
+/* =====================================================================
+   المساعد الصوتي — «يا عمدة»
+   ---------------------------------------------------------------------
+   قاعدتين بيتحكم في كل حاجة هنا:
+   1) أي رقم أو اسم أو تاريخ بيقوله المساعد لازم يكون جاي من بيانات الجهاز
+      نفسها (نفس الصفوف اللي المنصة بتقراها)، مش من كلام الموديل.
+      الموديل بس بيحوّل الجملة لأمر، ولو البيانات مش موجودة بنقول
+      «مش عندي المعلومة دي» بدل ما نخمن.
+   2) السماع بيبدأ لوحده مع المنصة، وبيفضل شغال وانت بتتنقل بين شاشاتها،
+      وبيقول بصراحة لو وقف (الشاشة قفلت، المنصة في الخلفية، المايك مقفول).
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  var CFG_KEY = 'omda-sync.v1';
+  var PREF_KEY = 'omda-voice.v3';
+  var WAKE_KEY = 'omda-voice-wake.v2';
+  var GRADES = { '1': 'الصف الأول الإعدادي', '2': 'الصف الثاني الإعدادي', '3': 'الصف الثالث الإعدادي' };
+  var HONEST = 'مش عندي المعلومة دي.';
+  var DEF_PAUSE = 1600;          /* مدة السكوت اللي بنعتبرها نهاية الكلام */
+  var QUIET_LEVEL = 0.015;       /* أقل مستوى صوت نعتبره «مفيش صوت» */
+
+  /* ------------------------------------------------------------ تفضيلات */
+  function prefs() {
+    var p = null;
+    try { p = JSON.parse(localStorage.getItem(PREF_KEY) || 'null'); } catch (e) { p = null; }
+    if (!p || typeof p !== 'object') p = {};
+    return {
+      auto: p.auto !== false,                    /* السماع يبدأ لوحده */
+      pauseMs: Math.max(600, Math.min(4000, Number(p.pauseMs) || DEF_PAUSE))
+    };
+  }
+  function setPrefs(p) {
+    var cur = prefs(), k;
+    for (k in p) if (p.hasOwnProperty(k)) cur[k] = p[k];
+    try { localStorage.setItem(PREF_KEY, JSON.stringify(cur)); } catch (e) {}
+    return cur;
+  }
+
+  /* ------------------------------------------------------------ أدوات نص */
+  function lat(s) {
+    return String(s == null ? '' : s)
+      .replace(/[\u0660-\u0669]/g, function (c) { return String(c.charCodeAt(0) - 1632); })
+      .replace(/[\u06F0-\u06F9]/g, function (c) { return String(c.charCodeAt(0) - 1776); });
+  }
+  function norm(s) {
+    return lat(s)
+      .replace(/[\u064B-\u0652\u0640]/g, '')
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ى/g, 'ي')
+      .replace(/ة/g, 'ه')
+      .toLowerCase()
+      .replace(/omda/g, ' عمده ')
+      .replace(/hey/g, ' هي ')
+      .replace(/[^\u0621-\u064A0-9a-z ]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  function digitsOf(s) { return lat(s).replace(/[^0-9]/g, ''); }
+
+  /* كل الأرقام اللي في نص، من غير تجميع (18/20 = 18 و 20) */
+  function numsIn(s) {
+    var t = lat(s), out = [], m, re = /[0-9]+/g;
+    while ((m = re.exec(t)) !== null) out.push(m[0]);
+    return out;
+  }
+
+  /* أرقام بالكلام: «خمسة وعشرين» = 25، «مية» = 100 */
+  var NUM_U = { 'واحد': 1, 'واحده': 1, 'اتنين': 2, 'اثنين': 2, 'تنين': 2, 'تلاته': 3, 'ثلاثه': 3, 'اربعه': 4, 'خمسه': 5, 'سته': 6, 'سبعه': 7, 'تمانيه': 8, 'ثمانيه': 8, 'تسعه': 9, 'عشره': 10 };
+  var NUM_T = { 'عشرين': 20, 'تلاتين': 30, 'ثلاثين': 30, 'اربعين': 40, 'خمسين': 50, 'ستين': 60, 'سبعين': 70, 'تمانين': 80, 'ثمانين': 80, 'تسعين': 90 };
+  var NUM_TEEN = { 'حداشر': 11, 'احداشر': 11, 'اتناشر': 12, 'اثناشر': 12, 'تلاتاشر': 13, 'ثلاثتاشر': 13, 'اربعتاشر': 14, 'خمستاشر': 15, 'ستاشر': 16, 'سبعتاشر': 17, 'تمنتاشر': 18, 'تمانتعاشر': 18, 'تسعتاشر': 19 };
+  function isNumWord(w) { return NUM_U[w] !== undefined || NUM_T[w] !== undefined || NUM_TEEN[w] !== undefined || w === 'ميه' || w === 'مئه' || w === 'ماءه'; }
+  function wordsToDigits(text) {
+    var toks = norm(text).split(' ');
+    var flat = [];
+    toks.forEach(function (w) {
+      if (w.length > 1 && w.charAt(0) === 'و' && isNumWord(w.slice(1))) { flat.push('و'); flat.push(w.slice(1)); }
+      else flat.push(w);
+    });
+    var out = [];
+    var i = 0;
+    while (i < flat.length) {
+      var w = flat[i];
+      if (NUM_TEEN[w] !== undefined) { out.push(String(NUM_TEEN[w])); i++; continue; }
+      if (NUM_T[w] !== undefined) {
+        var v = NUM_T[w];
+        if (flat[i + 1] === 'و' && NUM_U[flat[i + 2]] !== undefined) { v += NUM_U[flat[i + 2]]; i += 3; } else i++;
+        out.push(String(v)); continue;
+      }
+      if (w === 'ميه' || w === 'مئه' || w === 'ماءه') {
+        var h = 100;
+        if (flat[i + 1] === 'و' && NUM_U[flat[i + 2]] !== undefined) { h += NUM_U[flat[i + 2]]; i += 3; } else i++;
+        out.push(String(h)); continue;
+      }
+      if (NUM_U[w] !== undefined) {
+        if (flat[i + 1] === 'و' && NUM_T[flat[i + 2]] !== undefined) { out.push(String(NUM_T[flat[i + 2]] + NUM_U[w])); i += 3; continue; }
+        out.push(String(NUM_U[w])); i++;
+        continue;
+      }
+      out.push(w); i++;
+    }
+    return out.join(' ');
+  }
+
+  /* -------------------------------------------------------- كلمة التنبيه */
+  var WAKE_DEFAULTS = [
+    { label: 'يا عمدة', on: true, forms: ['يا عمدة', 'يا عمده', 'يا العمدة', 'يا العمده', 'عمدة', 'عمده', 'يا عمدة المنصة', 'يا عمده المنصه', 'هي عمدة', 'هي عمده', 'هيومده', 'هاي عمده', 'هي أومدا', 'hey omda'] },
+    { label: 'منصة', on: true, forms: ['منصه', 'المنصه', 'منصة', 'المنصة'] }
+  ];
+  function getPhrases() {
+    var raw = '';
+    try { raw = localStorage.getItem(WAKE_KEY) || ''; } catch (e) {}
+    if (!raw) return WAKE_DEFAULTS.map(function (p) { return { label: p.label, on: p.on, forms: p.forms.slice() }; });
+    try {
+      var arr = JSON.parse(raw);
+      if (!Array.isArray(arr) || !arr.length) throw new Error('bad');
+      return arr.map(function (p) {
+        return { label: String(p.label || '').trim(), on: p.on !== false, forms: (p.forms && p.forms.length ? p.forms : [String(p.label || '')]).map(String) };
+      }).filter(function (p) { return p.label; });
+    } catch (e) {
+      return WAKE_DEFAULTS.map(function (p) { return { label: p.label, on: p.on, forms: p.forms.slice() }; });
+    }
+  }
+  function setPhrases(arr) {
+    try { localStorage.setItem(WAKE_KEY, JSON.stringify(arr)); } catch (e) {}
+  }
+  function getWake() {
+    var on = getPhrases().filter(function (p) { return p.on; });
+    return on.length ? on[0].label : 'مقفولة';
+  }
+  function formRe(form) {
+    var p = norm(form).replace(/\s+/g, '');
+    if (!p) return null;
+    var parts = [];
+    for (var i = 0; i < p.length; i++) parts.push(p.charAt(i).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    var lead = '(?:\\s*(?:يا|طب|بص|ايوة|ايوه|هي|هاي|هيا|كلم|نادي)\\s*){0,3}';
+    try { return new RegExp('^' + lead + '(?:ال|و)?' + parts.join('\\s*') + '(?=\\s|$)'); } catch (e) { return null; }
+  }
+  function findWake(text) {
+    var t = norm(text);
+    var best = null;
+    getPhrases().forEach(function (ph) {
+      if (!ph.on) return;
+      ph.forms.forEach(function (f) {
+        var re = formRe(f);
+        if (!re) return;
+        var m = re.exec(t);
+        if (!m) return;
+        if (!best || m[0].length > best.len) best = { len: m[0].length, end: m.index + m[0].length };
+      });
+    });
+    if (!best) return null;
+    return { end: best.end, after: t.slice(best.end).trim() };
+  }
+
+  /* -------------------------------------------------------------- المقصود */
+  var KW = {
+    att: ['حضر', 'حضور', 'غاب', 'غياب', 'اتحضر', 'مسح حضور'],
+    pay: ['دفع', 'دفعت', 'مصاريف', 'سدد', 'سداد', 'قبض'],
+    ask: ['كام', 'عدد', 'مين', 'فين', 'ايه', 'إيه', 'ليه', 'هل', 'محتاج', 'متأخر', 'متاخر', 'لسه', 'مش دافع', 'مدفعش'],
+    add: ['ضيف', 'اضيف', 'أضيف', 'ضف', 'اضف', 'سجل طالب', 'طالب جديد'],
+    grades: ['جاب', 'درجه', 'درجات', 'واجب', 'امتحان', 'رصد'],
+    lookup: ['بتاع مين', 'لمين', 'صاحب', 'ده بتاع', 'دي بتاع', 'مين صاحب'],
+    read: ['اقرا بياناته', 'اقرالي', 'اقرا لي', 'اقرا بيانات', 'قولي بياناته', 'عايز اسمع', 'اقرا', 'بيانات', 'معلومات', 'معلوماته', 'تفاصيل', 'ملفه'],
+    grade: ['الاول', 'التاني', 'الثاني', 'التالت', 'الثالث', 'الاعدادي'],
+    stop: ['في الواجب', 'الواجب', 'في الامتحان', 'الامتحان', 'في مجموعه', 'مجموعه', 'رقم', 'كود', 'كشف', 'تليفون', 'موبايل', 'رقمه', 'كوده']
+  };
+  var YES = ['تمام', 'اوك', 'اوكي', 'ماشي', 'نفذ', 'ينفذ', 'ايوه'];
+  var NO = ['الغي', 'الغاء', 'بلاش', 'كنسل', 'لا'];
+  function isYes(t) { var n = norm(t); return YES.some(function (w) { return n === norm(w) || n.indexOf(norm(w)) === 0; }); }
+  function isNo(t) { var n = norm(t); return NO.some(function (w) { return n === norm(w) || n.indexOf(norm(w)) === 0; }); }
+  function has(text, words) {
+    var t = norm(text);
+    for (var i = 0; i < words.length; i++) {
+      var w = norm(words[i]);
+      if (!w) continue;
+      if (new RegExp('(^|\\s)(?:ال|و)?' + w + '(\\s|$)').test(t)) return true;
+    }
+    return false;
+  }
+  function cutAt(text, words) {
+    var t = norm(text);
+    var best = t.length;
+    words.forEach(function (w) {
+      var i = t.indexOf(' ' + norm(w) + ' ');
+      if (i >= 0 && i < best) best = i;
+    });
+    return t.slice(0, best).trim();
+  }
+  /* كود صريح: «كود ١١» / «رقم الكشف ١١» — مش أي رقم في الكلام */
+  function explicitCode(t) {
+    var m = /(?:كود|كشف|رقم الكشف|رقم الطالب|رقمه|كوده)\s*(\d{1,6})/.exec(t);
+    if (m) return m[1];
+    return '';
+  }
+  function parseCommand(raw, ctx) {
+    var text = String(raw || '');
+    var t = wordsToDigits(text);
+    var groups = (ctx && ctx.groups) || [];
+    var out = { kind: '', code: '', group: '', name: '', hw: '', exam: '', grade: '', raw: String(text).trim() };
+
+    var best = '';
+    groups.forEach(function (g) {
+      var n = norm(g);
+      if (!n) return;
+      if (t.indexOf(n) >= 0 && n.length > best.length) best = g;
+    });
+    if (best) out.group = best;
+    else {
+      var m = /مجموعه\s+(.+)$/.exec(t);
+      if (m) out.group = cutAt(m[1], KW.stop.concat(['جاب', 'في']));
+    }
+
+    /* الكود: اللي اتقال صريح، وإلا أول رقم قصير (مش تليفون ولا درجة) */
+    var noScores = t.replace(/\d{1,3}\s*(?:من|علي|\/)\s*\d{1,3}/g, ' ');
+    out.code = explicitCode(noScores);
+    if (!out.code) {
+      var nums = (noScores.match(/\d{1,6}/g) || []).filter(function (x) { return x.length <= 5; });
+      if (nums.length) out.code = nums[0];
+    }
+
+    if (/الاول/.test(t)) out.grade = '1';
+    else if (/التاني|الثاني/.test(t)) out.grade = '2';
+    else if (/التالت|الثالث/.test(t)) out.grade = '3';
+
+    if (has(t, KW.att) && !has(t, ['حضور النهاردة'])) out.kind = 'att';
+    else if (has(t, KW.pay) && !has(t, KW.ask)) out.kind = 'pay';
+    else if (has(t, KW.read) && !has(t, KW.lookup)) out.kind = 'read';
+    else if (has(t, KW.lookup)) out.kind = 'lookup';
+    else if (has(t, KW.add) && !has(t, ['جاب'])) out.kind = 'add';
+    else if (has(t, KW.grades)) out.kind = 'grades';
+    else if (numsIn(noScores).length && has(t, ['واجب', 'امتحان'])) out.kind = 'grades';
+
+    if (out.kind === 'add') {
+      var after = /(?:الطالب|طالب|ضيف|اضيف|أضيف|ضف|اضف)\s+(.+)$/.exec(t);
+      if (after) {
+        var nm = cutAt(after[1], KW.stop);
+        nm = nm.replace(/^(?:الطالب|طالب|جديد|اسمه|باسم|اسم)\s+/, '').trim();
+        if (nm) out.name = nm;
+      }
+      var phones = t.match(/\d{9,13}/g) || [];
+      if (phones.length) out.phone = phones[phones.length > 1 ? 1 : 0];
+      if (phones.length > 1) out.parent = phones[1];
+    }
+
+    if (out.kind === 'att') out.present = !has(t, ['غاب', 'غياب']);
+    if (out.kind === 'grades') {
+      var work = t;
+      if (out.group) work = work.replace(out.group, ' ');
+      if (out.code) work = work.replace(new RegExp('(^|[^0-9])' + out.code + '([^0-9]|$)'), ' ');
+      var score = function (m) { return m ? (m[2] ? (m[1] + '/' + m[2]) : m[1]) : ''; };
+      var pre = '(\\d{1,3})(?:\\s*(?:من|علي|\\/)\\s*(\\d{1,3}))?';
+      var hw1 = new RegExp('(?:الواجب|واجب)\\D{0,14}?' + pre).exec(work);
+      var hw2 = new RegExp(pre + '\\s*(?:في|ف)\\s*(?:الواجب|واجب)').exec(work);
+      var ex1 = new RegExp('(?:الامتحان|امتحان|الحصه)\\D{0,14}?' + pre).exec(work);
+      var ex2 = new RegExp(pre + '\\s*(?:في|ف)\\s*(?:الامتحان|امتحان|الحصه)').exec(work);
+      out.hw = score(hw2 || hw1);
+      out.exam = score(ex2 || ex1);
+      if (!out.hw && !out.exam) {
+        var all = work.match(/\d{1,3}\s*(?:من|\/)\s*\d{1,3}/g) || [];
+        if (all.length) out.hw = all[0].replace(/\s*(?:من|\/)\s*/, '/');
+        if (all.length > 1) out.exam = all[1].replace(/\s*(?:من|\/)\s*/, '/');
+      }
+    }
+    return out;
+  }
+
+  /* =====================================================================
+     بيانات الجهاز — نفس الصفوف اللي المنصة بتقراها
+     ===================================================================== */
+  function kv(s) {
+    var out = {};
+    if (!s) return out;
+    String(s).split(';').forEach(function (p) {
+      var i = p.indexOf(':');
+      if (i > 0) out[p.slice(0, i)] = p.slice(i + 1);
+    });
+    return out;
+  }
+  function jmap(s) {
+    if (!s) return {};
+    try { var j = JSON.parse(s); return (j && typeof j === 'object') ? j : {}; } catch (e) { return {}; }
+  }
+  function popcount(n) {
+    var v = Number(n) || 0, c = 0;
+    while (v > 0) { c += v & 1; v = v >>> 1; }
+    return c;
+  }
+  function topBit(n) {
+    var v = Number(n) || 0, b = 0, i = 1;
+    while (v > 0) { if (v & 1) b = i; v = v >>> 1; i++; }
+    return b;
+  }
+  function toObj(r) {
+    if (!r || !Array.isArray(r)) return r || {};
+    var res = [];
+    String(r[13] || '').split(';').forEach(function (x) {
+      if (!x) return;
+      var i = x.indexOf(':');
+      if (i < 0) return;
+      res.push({ e: x.slice(0, i), s: x.slice(i + 1) });
+    });
+    return {
+      id: r[0], name: String(r[1] || ''), grade: String(r[2] || ''), phone: String(r[3] || ''),
+      code: String(r[4] || ''), roll: String(r[9] || r[4] || ''),
+      parent: String(r[14] || ''), group: String(r[15] || ''),
+      attMask: parseInt(r[11] || '0', 36) || 0,
+      payMask: parseInt(r[12] || '0', 36) || 0,
+      hwMask: parseInt(r[16] || '0', 36) || 0,
+      results: res,
+      attDates: kv(r[17]), payDates: kv(r[18]),
+      attLate: jmap(r[19]), hwGrades: jmap(r[20]), attTimes: jmap(r[21]),
+      del: String(r[23] || '')
+    };
+  }
+  function readAll() {
+    if (window.OmdaSync && window.OmdaSync.readRows) {
+      return window.OmdaSync.readRows().then(function (l) {
+        return (l || []).map(toObj).filter(function (s) { return s && !s.del; });
+      }).catch(function () { return []; });
+    }
+    return Promise.resolve([]);
+  }
+
+  /* =====================================================================
+     الحماية: أي رقم بيتقال لازم يكون من البيانات أو من كلامه هو
+     ===================================================================== */
+  var turn = { text: '', nums: [], id: 0 };
+  function allowN(v) {
+    if (v === null || v === undefined || v === '') return v;
+    String(v).split(/[^0-9]+/).forEach(function (p) { if (p) turn.nums.push(p); });
+    return v;
+  }
+  function allowText(s) { allowN(s); return s; }
+  function allowedNums() {
+    var out = turn.nums.slice();
+    numsIn(turn.text).forEach(function (n) { out.push(n); });
+    return out;
+  }
+  function normNum(n) { return String(n).replace(/^0+(?=\d)/, ''); }
+  function emit(text) {
+    var t = String(text == null ? '' : text);
+    var ok = allowedNums().map(normNum);
+    var bad = numsIn(t).filter(function (n) { return ok.indexOf(normNum(n)) < 0; });
+    if (bad.length) {
+      try { console.warn('omda-voice: blocked ungrounded number', bad.join(',')); } catch (e) {}
+      return HONEST;
+    }
+    return t;
+  }
+  function nameSpoken(name, normUtter) {
+    var q = norm(name);
+    if (!q) return false;
+    if (normUtter.indexOf(q) >= 0) return true;
+    var words = q.split(' ').filter(function (w) { return w.length > 2; });
+    if (!words.length) return false;
+    return words.every(function (w) { return normUtter.indexOf(w) >= 0; });
+  }
+  /* الموديل مش مسموح له يخترع كود أو اسم أو درجة: لازم يكونوا اتقالوا في الكلام */
+  function scrubPlan(a, utter) {
+    var t = norm(wordsToDigits(utter));
+    var spokenNums = numsIn(wordsToDigits(utter));
+    var out = {}, k;
+    for (k in a) if (a.hasOwnProperty(k)) out[k] = a[k];
+    if (out.code && spokenNums.indexOf(String(out.code)) < 0) out.code = '';
+    if (out.code && String(out.code).replace(/^0+/, '') === '') out.code = '';
+    if (out.phone && spokenNums.indexOf(String(out.phone)) < 0) out.phone = '';
+    if (out.parent && spokenNums.indexOf(String(out.parent)) < 0) out.parent = '';
+    if (out.name && !nameSpoken(out.name, t)) out.name = '';
+    ['hw', 'exam'].forEach(function (f) {
+      if (!out[f]) return;
+      var parts = String(out[f]).split('/');
+      var hit = false;
+      for (var i = 0; i < parts.length; i++) if (parts[i] && spokenNums.indexOf(String(parts[i])) >= 0) hit = true;
+      if (!hit) out[f] = '';
+    });
+    if (out.group) {
+      var g = norm(out.group);
+      if (g && t.indexOf(g) < 0) {
+        var words = g.split(' ').filter(function (w) { return w.length > 2; });
+        var hit = words.some(function (w) { return t.indexOf(w) >= 0; });
+        if (!hit) out.group = '';
+      }
+    }
+    return out;
+  }
+
+  /* =====================================================================
+     الإجابة من البيانات — مفيش أي موديل هنا
+     ===================================================================== */
+  var WEEK_NAMES = ['الأول', 'التاني', 'التالت', 'الرابع', 'الخامس', 'السادس', 'السابع', 'الثامن', 'التاسع', 'العاشر'];
+  function weekName(n) { n = Number(n) || 0; return WEEK_NAMES[n - 1] || ('رقم ' + n); }
+  function fmtPhone(p) { return String(p || '').replace(/(\d{3})(\d{4})(\d+)/, '$1 $2 $3'); }
+  function paidMonths(s) { return popcount(s.payMask); }
+  /* قاعدة الحضور: الأسبوع بيتحسب حضور لو اتسجل حضور، أو فيه واجب، أو فيه درجة
+     (واجب/امتحان). يعني لو الدرجة أو الواجب متسجلين والحضور نفسه مش متسجل،
+     الطالب ده كان موجود — مش غايب. */
+  function weekBit(k) { var w = parseInt(k, 10); return (w > 0 && w < 32) ? (1 << (w - 1)) : 0; }
+  function attMaskAll(s) {
+    var m = (Number(s.attMask) || 0) | (Number(s.hwMask) || 0);
+    var g = s.hwGrades || {};
+    for (var k in g) { if (g.hasOwnProperty(k)) m = m | weekBit(k); }
+    return m;
+  }
+  function attCountRaw(s) { return popcount(s.attMask); }
+  function attCount(s) { return popcount(attMaskAll(s)); }
+  /* كام حصة من اللي اتحسبوا حضور، الحضور نفسه مش متسجل فيها */
+  function attNotEntered(s) { return Math.max(0, popcount(attMaskAll(s)) - popcount(s.attMask)); }
+  function hwCount(s) { return popcount(s.hwMask); }
+  function lastAttDate(s) {
+    var w = topBit(attMaskAll(s));
+    if (!w) return '';
+    var d = String(s.attDates[String(w)] || s.attTimes[String(w)] || '');
+    if (!d) { var g = (s.hwGrades || {})[String(w)]; if (g) d = String(g); }
+    return d;
+  }
+  function lastPayDate(s) {
+    var best = '';
+    for (var k in s.payDates) {
+      if (!s.payDates.hasOwnProperty(k)) continue;
+      var v = String(s.payDates[k] || '');
+      if (v && v > best) best = v;
+    }
+    return best;
+  }
+  function list() { return state.rows || []; }
+  function gLabel(g) {
+    var n = String(g || '').trim();
+    allowText(n);
+    return /^(مجموعة|مجموعه|جروب|گروب)\s/.test(n) ? n : ('مجموعة ' + n);
+  }
+  function groupNames(l) {
+    var out = [];
+    (l || []).forEach(function (s) {
+      var g = String(s.group || '').trim();
+      if (g && out.indexOf(g) < 0) out.push(g);
+    });
+    return out;
+  }
+  function groupFrom(t, l) {
+    var best = '';
+    var names = groupNames(l || list());
+    /* اللي بيتقال بعد كلمة «مجموعة» بيطابق أول كلمة من اسم المجموعة */
+    var m = /مجموعه\s+([^\s]+)/.exec(t);
+    var said = m ? m[1] : '';
+    if (said) {
+      names.forEach(function (g) {
+        var first = norm(g).split(' ')[0];
+        if (first && first === said && g.length > best.length) best = g;
+      });
+      if (best) return best;
+    }
+    names.forEach(function (g) {
+      var n = norm(g);
+      if (!n) return;
+      if (t.indexOf(n) >= 0 && n.length > best.length) { best = g; return; }
+      if (t.indexOf(norm('مجموعة ' + g)) >= 0 && n.length > best.length) { best = g; return; }
+      var words = n.split(' ').filter(function (w) { return w.length > 0 && !/^[0-9]/.test(w) && !/^(ص|م|صباحا|مساء)$/.test(w); });
+      if (words.length >= 2 && words.length > best.split(' ').length) {
+        var joined = words.join(' ');
+        if (t.indexOf(joined) >= 0) best = g;
+      }
+    });
+    return best;
+  }
+  /* عربي سليم: ١ طالب، ٢ طالبين، ٣–١٠ طلاب، ١١+ طالب */
+  function pl(n, one, two, many) {
+    n = Number(n) || 0;
+    if (n === 1) return one;
+    if (n === 2) return two;
+    if (n >= 3 && n <= 10) return many;
+    return one;
+  }
+  function students(n) { return allowN(n) + ' ' + pl(n, 'طالب', 'طالبين', 'طلاب'); }
+  function groupsWord(n) { return allowN(n) + ' ' + pl(n, 'مجموعة', 'مجموعتين', 'مجموعات'); }
+  function findStudent(l, code, group) {
+    var c = String(code || '').replace(/^0+/, '');
+    if (!c) return [];
+    var hits = (l || []).filter(function (s) {
+      var a = String(s.code || '').replace(/^0+/, ''), b = String(s.roll || '').replace(/^0+/, '');
+      return a === c || b === c;
+    });
+    if (group) {
+      var g = hits.filter(function (s) { return String(s.group || '').trim() === String(group).trim(); });
+      if (g.length) hits = g;
+    }
+    return hits;
+  }
+  function findByName(l, name) {
+    var q = norm(name).replace(/^(?:ال)/, '').trim();
+    if (!q || q.length < 3) return [];
+    var hits = (l || []).filter(function (s) { return norm(s.name || '').indexOf(q) >= 0; });
+    if (!hits.length) {
+      var parts = q.split(' ').filter(function (w) { return w.length > 2; });
+      if (parts.length) {
+        hits = (l || []).filter(function (s) {
+          var n = norm(s.name || '');
+          return parts.every(function (w) { return n.indexOf(w) >= 0; });
+        });
+      }
+    }
+    return hits;
+  }
+  function groupTime(name) {
+    var m = /(\d{1,2}(?::\d{2})?\s*(?:ص|م|صباحا|صباحاً|مساء|مساءً))/.exec(String(name || ''));
+    return m ? m[1].replace(/\s+/g, ' ') : '';
+  }
+  function gradeNum(t) {
+    if (/الاول/.test(t)) return '1';
+    if (/التاني|الثاني/.test(t)) return '2';
+    if (/التالت|الثالث/.test(t)) return '3';
+    return '';
+  }
+
+  /* بيرجع {text, list} أو null لو مش سؤال عن المنصة */
+  function answerLocal(rawText) {
+    var t = norm(wordsToDigits(rawText));
+    var l = list();
+    var g = groupFrom(t, l);
+
+    if (!l.length) {
+      if (/(كام|عدد|مين|مجموعات|مصاريف|متابع)/.test(t)) {
+        return { text: 'لسه مفيش طلبة محمّلين على الجهاز. ضيف طالب الأول.' };
+      }
+      return null;
+    }
+
+    if (/(كام|عدد)\s*(?:ال)?(?:طالب|طبه|طلبه|تلاميذ|تلميذ)/.test(t)) {
+      var gr = gradeNum(t);
+      var sub = l.filter(function (s) {
+        if (g && String(s.group || '').trim() !== g) return false;
+        if (gr && String(s.grade || '') !== gr) return false;
+        return true;
+      });
+      if (g) return { text: gLabel(g) + ' فيها ' + students(sub.length) + '.', list: sub };
+      if (gr) return { text: (GRADES[gr] || '') + ': ' + students(sub.length) + '.', list: sub };
+      var parts = [];
+      ['1', '2', '3'].forEach(function (k) {
+        var n = l.filter(function (s) { return String(s.grade || '') === k; }).length;
+        if (n) parts.push((GRADES[k] || '').replace('الصف ', '') + ': ' + allowN(n));
+      });
+      return { text: 'عندك ' + students(l.length) + ' على المنصة' + (parts.length ? ('، منهم ' + parts.join(' و ')) : '') + '.', list: l };
+    }
+
+    if (/(?:ايه|ال|كل)?\s*المجموعات|قولي المجموعات|مجموعات ايه/.test(t) && !/مين في/.test(t)) {
+      var gs = groupNames(l);
+      var rowsOut = gs.map(function (name) {
+        var n = l.filter(function (s) { return String(s.group || '').trim() === name; }).length;
+        return { name: name + ' — ' + allowN(n) + ' طالب', plain: true };
+      });
+      return { text: 'عندك ' + groupsWord(gs.length) + ':', list: rowsOut };
+    }
+
+    if (/ميعاد|امتي|امتى|الساعه|بتبدا/.test(t) && g) {
+      var tm = groupTime(g);
+      if (!tm) return { text: 'اسم ' + gLabel(g) + ' مفيهوش ميعاد مكتوب.' };
+      return { text: 'ميعاد ' + gLabel(g) + ': ' + allowText(tm) + '.' };
+    }
+
+    if (/(مين في|مين ف |اعضاء|طلبه مجموعه|طلبة مجموعه)/.test(t) && g) {
+      var mem = l.filter(function (s) { return String(s.group || '').trim() === g; });
+      return { text: gLabel(g) + ' فيها ' + students(mem.length) + ':', list: mem };
+    }
+
+    if (/مدفعش|مدفعوش|متاخر|متأخر|مش دافع|لسه مدفع/.test(t)) {
+      var un = l.filter(function (s) {
+        return (!g || String(s.group || '').trim() === g) && paidMonths(s) === 0;
+      });
+      if (!un.length) return { text: 'تمام — مفيش حد متأخر في المصاريف' + (g ? (' في مجموعة ' + g) : '') + '.' };
+      return { text: 'لسه ' + students(un.length) + ' مدفعوش المصاريف' + (g ? (' في مجموعة ' + g) : '') + ':', list: un };
+    }
+
+    if (/مين دفع|دفعوا|كام واحد دفع/.test(t)) {
+      var paid = l.filter(function (s) {
+        return (!g || String(s.group || '').trim() === g) && paidMonths(s) > 0;
+      });
+      return { text: students(paid.length) + ' دفعوا المصاريف' + (g ? (' في مجموعة ' + g) : '') + '.', list: paid };
+    }
+
+    if (/متابعه|متابعة|محتاجين|محتاج متابعه/.test(t)) {
+      var low = l.filter(function (s) {
+        if (g && String(s.group || '').trim() !== g) return false;
+        return attCount(s) === 0 || hwCount(s) === 0;
+      });
+      if (!low.length) return { text: 'مفيش حد محتاج متابعة دلوقتي.' };
+      return { text: 'في ' + students(low.length) + ' محتاجين متابعة، حضورهم أو واجبهم واقف على الصفر:', list: low };
+    }
+
+    if (/اسبوع/.test(t) && /(كام|اخر|آخر|وصلنا|احنا)/.test(t)) {
+      var mx = 0;
+      l.forEach(function (s) { var b = topBit(attMaskAll(s)); if (b > mx) mx = b; });
+      if (!mx) return { text: 'لسه مفيش حضور متسجل.' };
+      return { text: 'آخر أسبوع متسجل فيه حضور: الأسبوع ' + allowN(weekName(mx)) + '.' };
+    }
+    return null;
+  }
+
+  /* إجابة عن طالب معيّن — كل حاجة من صفه هو */
+  function studentAnswer(s, what) {
+    var n = s.name || 'الطالب';
+    if (what === 'grades') {
+      if (!s.results.length) return { text: 'مفيش درجات متسجلة لـ ' + n + '.' };
+      var last = s.results.slice(-3).map(function (r) {
+        var key = String(r.e || '').replace(/-\d+$/, '');
+        return key + ' ' + allowText(String(r.s || ''));
+      });
+      return { text: 'آخر درجات ' + n + ': ' + last.join(' · ') + '.' };
+    }
+    if (what === 'att') {
+      var a = attCount(s);
+      if (!a) return { text: n + ' لسه محضرشش ولا حصة.' };
+      var d = lastAttDate(s);
+      return { text: n + ' حضر ' + allowN(a) + ' حصة' + (d ? ('، وآخر حضور ' + allowText(d)) : '') + '.' };
+    }
+    if (what === 'hw') {
+      return { text: n + ' عمل الواجب ' + allowN(hwCount(s)) + ' مرة.' };
+    }
+    if (what === 'pay') {
+      var pm = paidMonths(s);
+      if (!pm) return { text: n + ' لسه مدفعش المصاريف.' };
+      var pd = lastPayDate(s);
+      return { text: n + ' دفع ' + allowN(pm) + ' شهر' + (pd ? ('، وآخر دفعة ' + allowText(pd)) : '') + '.' };
+    }
+    return null;
+  }
+
+  function speechLine(s) {
+    var b = ['الطالب ' + (s.name || '')];
+    if (s.group) b.push('مجموعة ' + allowText(s.group));
+    if (s.code) b.push('كوده ' + allowN(s.code));
+    b.push('حضر ' + allowN(attCount(s)) + ' حصة');
+    b.push(paidMonths(s) ? ('دفع ' + allowN(paidMonths(s)) + ' شهر') : 'المصاريف لسه');
+    if (s.parent) b.push('تليفون ولي الأمر ' + allowText(String(s.parent).split('').join(' ')));
+    return emit(b.join('، ') + '.');
+  }
+  function readTextOf(s) {
+    var bits = [];
+    bits.push('الطالب ' + (s.name || 'بدون اسم'));
+    if (s.grade) bits.push(GRADES[s.grade] || String(s.grade));
+    if (s.group) bits.push('مجموعة ' + allowText(s.group));
+    if (s.code) bits.push('كوده ' + allowN(s.code));
+    if (s.phone) bits.push('تليفونه ' + allowText(fmtPhone(s.phone)));
+    if (s.parent) bits.push('تليفون ولي الأمر ' + allowText(fmtPhone(s.parent)));
+    bits.push('حضر ' + allowN(attCount(s)) + ' حصة');
+    if (attNotEntered(s) > 0) bits.push('الحضور نفسه مش متسجل في ' + allowN(attNotEntered(s)) + ' حصة (متسجل فيها واجب أو درجة)');
+    bits.push('عمل الواجب ' + allowN(hwCount(s)) + ' مرة');
+    bits.push(paidMonths(s) ? ('دفع ' + allowN(paidMonths(s)) + ' شهر') : 'المصاريف لسه');
+    return emit(bits.join('، ') + '.');
+  }
+  function readText(c) {
+    var st = findStudent(list(), c.code, c.group);
+    if (!st.length) return '';
+    var s = st[0], bits = [];
+    bits.push('الطالب ' + (s.name || 'بدون اسم'));
+    if (s.grade) bits.push(GRADES[s.grade] || String(s.grade));
+    if (s.group) bits.push('مجموعة ' + allowText(s.group));
+    if (s.code) bits.push('كوده ' + allowN(s.code));
+    if (s.phone) bits.push('تليفونه ' + allowText(fmtPhone(s.phone)));
+    if (s.parent) bits.push('تليفون ولي الأمر ' + allowText(fmtPhone(s.parent)));
+    bits.push('حضر ' + allowN(attCount(s)) + ' حصة');
+    bits.push('عمل الواجب ' + allowN(hwCount(s)) + ' مرة');
+    bits.push(paidMonths(s) ? ('دفع ' + allowN(paidMonths(s)) + ' شهر') : 'المصاريف لسه');
+    return emit(bits.join('، ') + '.');
+  }
+
+  /* =====================================================================
+     أفعال على المنصة نفسها
+     ===================================================================== */
+  function setVal(node, val) {
+    var proto = node.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    var d = Object.getOwnPropertyDescriptor(proto, 'value');
+    d.set.call(node, val);
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function btnByText(t) {
+    var all = document.querySelectorAll('button');
+    for (var i = 0; i < all.length; i++) if ((all[i].textContent || '').trim() === t) return all[i];
+    return null;
+  }
+  function btnByContains(t) {
+    var all = document.querySelectorAll('button');
+    for (var i = 0; i < all.length; i++) if ((all[i].textContent || '').indexOf(t) >= 0) return all[i];
+    return null;
+  }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  async function fillImport(grade, block) {
+    var tab = btnByContains('إضافة طالب');
+    if (!tab) return { ok: false, why: 'مش لاقي زرار «إضافة طالب»' };
+    tab.click(); await wait(500);
+    var imp = btnByContains('استيراد طلبة');
+    if (!imp) return { ok: false, why: 'مش لاقي «استيراد طلبة»' };
+    imp.click(); await wait(500);
+    var radios = document.querySelectorAll('input[name="grade-import"]');
+    var idx = Number(grade) - 1;
+    if (radios[idx]) { radios[idx].click(); await wait(350); }
+    var ta = document.querySelector('textarea[aria-label="جدول الطلبة"]');
+    if (!ta) return { ok: false, why: 'مش لاقي خانة الجدول' };
+    setVal(ta, block); await wait(400);
+    return { ok: true };
+  }
+
+  async function fillBulk(grade, group, block) {
+    var tab = btnByContains('التسجيل السريع');
+    if (!tab) return { ok: false, why: 'مش لاقي «التسجيل السريع»' };
+    tab.click(); await wait(500);
+    var g = btnByText(GRADES[grade]);
+    if (g) { g.click(); await wait(450); }
+    var grp = btnByText(group);
+    if (grp) { grp.click(); await wait(450); }
+    var bulk = btnByText('دفعة واحدة');
+    if (!bulk) return { ok: false, why: 'مش لاقي «دفعة واحدة»' };
+    bulk.click(); await wait(500);
+    var ta = document.querySelector('textarea[aria-label="درجات دفعة واحدة"]');
+    if (!ta) return { ok: false, why: 'مش لاقي خانة الدرجات' };
+    setVal(ta, block); await wait(400);
+    return { ok: true };
+  }
+
+  function openQuick(grade, group, modeName) {
+    return Promise.resolve().then(async function () {
+      var cancel = btnByText('إلغاء');
+      if (cancel) { cancel.click(); await wait(350); }
+      var tab = btnByContains('التسجيل السريع');
+      if (!tab) return { ok: false, why: 'مش لاقي «التسجيل السريع» في المنصة.' };
+      tab.click(); await wait(600);
+      var g = btnByText(GRADES[grade] || '');
+      if (g) { g.click(); await wait(450); }
+      /* الوضع لازم يتظبط قبل أي كليك: حضور/واجب/دفع */
+      var mode = modeName || 'حضور';
+      var mb = btnByText(mode);
+      if (mb) { mb.click(); await wait(400); }
+      if (group) {
+        var grp = btnByText('مجموعة ' + group) || btnByText(group);
+        if (grp) { grp.click(); await wait(450); }
+      }
+      return { ok: true };
+    });
+  }
+
+  function findCardEl(name) {
+    var q = norm(name);
+    if (!q) return null;
+    var all = document.querySelectorAll('button,li,[role=button],div');
+    var best = null;
+    for (var i = 0; i < all.length; i++) {
+      var e = all[i];
+      if (!e.offsetParent) continue;
+      var tx = norm(e.textContent || '');
+      if (!tx || tx.length > 120) continue;
+      if (tx.indexOf(q) < 0) continue;
+      if (!best || tx.length < norm(best.textContent || '').length) best = e;
+    }
+    return best;
+  }
+
+  function applyMark(c) {
+    var st = c.student;
+    var grade = gradeFor(c) || (st && st.grade) || '1';
+    var group = c.group || (st && st.group) || '';
+    state.applyMsg = note('بفتح التسجيل السريع…');
+    render();
+    openQuick(grade, group, c.kind === 'pay' ? 'دفع' : 'حضور').then(async function (r) {
+      if (!r || !r.ok) { state.applyMsg = msg((r && r.why) || 'مقدرتش أفتح التسجيل السريع.', false); render(); return; }
+      if (c.kind === 'att' && c.present === false) {
+        state.applyMsg = msg('الغياب بيتسجل من الشاشة نفسها — الشاشة مفتوحة على مجموعة ' + (group || '—') + '، دوس على الطالب.', false);
+        render(); return;
+      }
+      if (!st) {
+        state.applyMsg = msg('الشاشة مفتوحة على مجموعة ' + (group || '—') + ' — دوس على الطلاب اللي حضروا.', false);
+        render(); return;
+      }
+      var target = null;
+      var codeInp = document.querySelector('input[placeholder*="الكشف"]') || document.querySelector('input[placeholder*="التليفون"]');
+      if (!codeInp) target = findCardEl(st.name);
+      if (target) {
+        target.click();
+      } else {
+        /* التسجيل السريع بيمشي بالكود: بنكتب كود الطالب ونضغط تسجيل */
+        var inp = codeInp;
+        var codeTxt = String(st.roll || st.code || '');
+        if (!inp || !codeTxt) {
+          state.applyMsg = msg('مش لاقي خانة الكود في التسجيل السريع. افتحها بإيدك وجرب تاني.', false);
+          render(); return;
+        }
+        setVal(inp, codeTxt);
+        await wait(500);
+        var go = btnByText('تسجيل حضور') || btnByText('تسجيل دفع') || btnByText('تسجيل');
+        if (!go) {
+          state.applyMsg = msg('مش لاقي زرار التسجيل في الشاشة. دوس عليه بإيدك.', false);
+          render(); return;
+        }
+        go.click();
+      }
+      await wait(900);
+      var undoBtn = document.querySelector('.sc-undo-att');
+      var flash = document.querySelector('.sc-flash-att') || document.querySelector('.sc-flash-pay') || document.querySelector('.sc-flash-label');
+      var flashTxt = flash ? (flash.innerText || '').trim() : '';
+      state.lastMark = { undo: undoBtn, at: Date.now(), who: st.name };
+      if (undoBtn || flashTxt) {
+        state.applyMsg = msg('تمام — ' + (c.kind === 'pay' ? ('اتسجل دفع ' + st.name) : (c.present === false ? ('اتسجل غياب ' + st.name) : ('اتسجل حضور ' + st.name))) +
+          (flashTxt ? (' (' + flashTxt + ')') : ''), true);
+        speak('تمام');
+      } else {
+        state.applyMsg = msg('دوست على ' + st.name + ' بس مش شايف تأكيد من المنصة. بص على الشاشة قبل ما تعتمد.', false);
+      }
+      render();
+    }).catch(function (e) {
+      state.applyMsg = msg('حصلت مشكلة (' + (e && e.message) + ').', false);
+      render();
+    });
+  }
+
+  function undoMark() {
+    var u = document.querySelector('.sc-undo-att') || (state.lastMark && state.lastMark.undo);
+    if (u) { u.click(); state.applyMsg = msg('اتلغى آخر تسجيل.', true); render(); return true; }
+    state.applyMsg = msg('مفيش زرار تراجع في الشاشة دلوقتي.', false);
+    render();
+    return false;
+  }
+
+  /* =====================================================================
+     الكلام الخارج
+     ===================================================================== */
+  var voiceCache = [], voiceReady = false;
+  function loadVoices() {
+    if (!window.speechSynthesis) return [];
+    try { voiceCache = window.speechSynthesis.getVoices() || []; } catch (e) { voiceCache = []; }
+    voiceReady = true;
+    return voiceCache;
+  }
+  function arabicVoices() {
+    var v = voiceCache.length ? voiceCache : loadVoices();
+    return (v || []).filter(function (x) { return /^ar/i.test(String(x.lang || '')); });
+  }
+  function hasArabic() { return arabicVoices().length > 0; }
+  var FEMALE = /female|هدى|هودى|hoda|salma|سلمى|zahra|زهرة|laila|layla|ليلى|aisha|عايشه|maryam|مريم|sana|سناء|nour|نور|amany|اماني/i;
+  var MALE = /male|maged|ماجد|tarik|tarek|طارق|naayf|شادي|shady|hazem|حازم|omar|عمر|ali|علي/i;
+  function pickVoice() {
+    var ar = arabicVoices();
+    if (!ar.length) return null;
+    for (var i = 0; i < ar.length; i++) if (FEMALE.test(String(ar[i].name || ''))) return ar[i];
+    for (var j = 0; j < ar.length; j++) if (!MALE.test(String(ar[j].name || ''))) return ar[j];
+    return ar[0];
+  }
+  function speak(txt) {
+    if (!window.speechSynthesis || !txt) return;
+    var safe = emit(txt);
+    try {
+      var u = new SpeechSynthesisUtterance(String(safe));
+      var v = pickVoice();
+      u.lang = v ? v.lang : 'ar-EG';
+      if (v) u.voice = v;
+      u.rate = 1;
+      u.pitch = 1.05;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+  function speaking() {
+    try { return !!(window.speechSynthesis && window.speechSynthesis.speaking); } catch (e) { return false; }
+  }
+  if (window.speechSynthesis) {
+    loadVoices();
+    try { window.speechSynthesis.onvoiceschanged = loadVoices; } catch (e) {}
+  }
+
+  /* =====================================================================
+     الواجهة
+     ===================================================================== */
+  var el = function (tag, attrs, kids) {
+    var n = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (k === 'text') n.textContent = attrs[k];
+      else if (k === 'style') n.setAttribute('style', attrs[k]);
+      else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), attrs[k]);
+      else n.setAttribute(k, attrs[k]);
+    }
+    (kids || []).forEach(function (c) { if (c) n.appendChild(c); });
+    return n;
+  };
+  var CSS = 'position:fixed;inset:0;z-index:2147483000;background:#061a1d;color:#eaf7f4;' +
+    'font-family:inherit;direction:rtl;overflow-y:auto;padding:16px 14px 28px;display:flex;flex-direction:column;gap:12px';
+  var BTN = 'min-height:48px;border-radius:14px;border:1px solid #2dd4bf;background:rgba(45,212,191,.12);' +
+    'color:#5eead4;font:inherit;font-weight:700;padding:0 16px;cursor:pointer';
+  var BTN2 = BTN + ';background:#14b8a6;color:#04211f';
+  var BTN3 = BTN + ';border-color:#64748b;color:#94a3b8;background:transparent';
+  var INP = 'min-height:48px;border-radius:12px;border:1px solid #1f5f59;background:#0b2f2d;color:#eaf7f4;' +
+    'font:inherit;padding:0 12px;width:100%;box-sizing:border-box';
+  var P = 'margin:0;line-height:1.7;font-size:15px;color:#cfe9e4';
+  var SM = 'margin:0;line-height:1.6;font-size:13px;color:#8fb8b2';
+  var H = 'margin:0;font-size:18px;font-weight:800';
+
+  var root = null, state = {}, lastText = '';
+
+  function note(t, s) { return el('p', { style: s || P, text: t }); }
+  function msg(t, ok) { return el('p', { style: P + ';color:' + (ok ? '#5eead4' : '#fca5a5'), text: t }); }
+  function card(kids) {
+    return el('div', { style: 'border:1px solid rgba(94,234,212,.22);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px;background:rgba(255,255,255,.03)' }, kids);
+  }
+  function copyText(txt) {
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(txt);
+    return Promise.reject(new Error('copy'));
+  }
+
+  function studentCard(s, speakIt) {
+    var out = [];
+    out.push(el('div', { style: H, text: s.name || 'بدون اسم' }));
+    var l1 = [];
+    if (s.grade) l1.push(GRADES[s.grade] || s.grade);
+    if (s.group) l1.push('مجموعة ' + allowText(s.group));
+    if (s.code) l1.push('كود ' + allowN(s.code));
+    if (s.roll && s.roll !== s.code) l1.push('رقم الكشف ' + allowN(s.roll));
+    out.push(note(l1.join(' · '), P));
+    out.push(note(emit('حضور: ' + allowN(attCount(s)) + ' حصة · واجبات: ' + allowN(hwCount(s)) +
+      ' · مصاريف: ' + (paidMonths(s) ? ('دفع ' + allowN(paidMonths(s)) + ' شهر') : 'مدفعش')), P));
+    if (attNotEntered(s) > 0) {
+      out.push(note(emit('الحضور نفسه مش متسجل في ' + allowN(attNotEntered(s)) + ' حصة من دول — متسجل فيها واجب أو درجة، وده بيتحسب حضور.'), P));
+    }
+    if (s.results && s.results.length) {
+      var last = s.results.slice(-4).map(function (r) {
+        return allowText(String(r.e || '').replace(/-\d+$/, '') + ' ' + String(r.s || ''));
+      });
+      out.push(note(emit('آخر درجات: ' + last.join(' · ')), SM));
+    }
+    if (s.phone) out.push(note('تليفون الطالب: ' + allowText(fmtPhone(s.phone)), SM));
+    if (s.parent) out.push(note('تليفون ولي الأمر: ' + allowText(fmtPhone(s.parent)), SM));
+    if (speakIt) speak(speechLine(s));
+    return card(out);
+  }
+
+  function answerCard(a) {
+    var out = [note(emit(a.text), P)];
+    (a.list || []).slice(0, 12).forEach(function (s) {
+      if (s.plain) { out.push(note('• ' + emit(s.name), P)); return; }
+      out.push(note(emit('• ' + (s.name || 'بدون اسم') + ' — كود ' + allowN(s.code || '—') +
+        ' · حضور ' + allowN(attCount(s)) + ' · ' + (paidMonths(s) ? ('دفع ' + allowN(paidMonths(s)) + ' شهر') : 'مدفوعش')), P));
+    });
+    if ((a.list || []).length > 12) out.push(note(emit('وفيه ' + allowN(a.list.length - 12) + ' كمان.'), SM));
+    return card(out);
+  }
+
+  function cmdTitle(c) {
+    if (c.kind === 'att') return c.present === false ? 'تسجيل غياب' : 'تسجيل حضور';
+    if (c.kind === 'pay') return 'تسجيل دفع مصاريف';
+    if (c.kind === 'add') return 'إضافة طالب';
+    if (c.kind === 'grades') return 'تسجيل درجات';
+    if (c.kind === 'lookup') return 'الكود ده بتاع مين';
+    if (c.kind === 'read') return 'بيانات الطالب';
+    return 'مش فاهم الأمر';
+  }
+
+  function cmdCard(c) {
+    var out = [];
+    out.push(el('div', { style: 'font-weight:800;font-size:16px', text: cmdTitle(c) + (c.ai ? ' (فهمته بالذكاء الاصطناعي)' : '') }));
+    if (c.name) out.push(note('الاسم: ' + c.name, P));
+    if (c.code) out.push(note('الكود: ' + allowN(c.code), P));
+    if (c.group) out.push(note('المجموعة: ' + c.group, P));
+    if (c.hw) out.push(note('الواجب: ' + allowText(c.hw), P));
+    if (c.exam) out.push(note('الامتحان: ' + allowText(c.exam), P));
+    if (c.grade) out.push(note('الصف: ' + GRADES[c.grade], P));
+    out.push(note('اللي سمعته: «' + c.raw + '»', SM));
+
+    if (c.kind === 'att' || c.kind === 'pay') {
+      if (c.student) out.push(note('الطالب: ' + c.student.name + (c.student.code ? (' — كود ' + allowN(c.student.code)) : ''), P));
+      else if (c.group) out.push(note('المجموعة كلها: ' + c.group, P));
+      out.push(note(c.kind === 'att'
+        ? (c.present === false ? 'هيتسجل غياب.' : 'هيتسجل حضور.')
+        : 'هيتسجل دفع المصاريف.', P));
+      out.push(el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, [
+        el('button', { style: BTN2, text: 'تمام', onclick: function () { state.pending = false; apply(c); } }),
+        el('button', {
+          style: BTN3, text: 'الغي',
+          onclick: function () { state.cmd = null; state.pending = false; state.applyMsg = msg('اتلغى — مفيش أي حاجة اتسجلت.', true); render(); }
+        })
+      ]));
+      if (state.applyMsg) out.push(state.applyMsg);
+      return card(out);
+    }
+
+    if (c.kind === 'read') {
+      var hits = c.code ? findStudent(list(), c.code, c.group) : findByName(list(), c.name || '');
+      if (!hits.length) { out.push(msg('مفيش طالب بالاسم أو الكود ده.', false)); return card(out); }
+      if (hits.length > 1) {
+        out.push(note('فيه أكتر من طالب بالاسم ده — تقصد مين؟', P));
+        hits.slice(0, 6).forEach(function (s) {
+          out.push(note('• ' + s.name + ' — كود ' + allowN(s.code || '—') + ' — ' + (s.group || 'بدون مجموعة'), P));
+        });
+        return card(out);
+      }
+      out.push(studentCard(hits[0], c.speak));
+      return card(out);
+    }
+
+    if (c.kind === 'lookup') {
+      var st = findStudent(list(), c.code, c.group);
+      if (!st.length) out.push(msg('مفيش طالب بالكود ' + allowN(c.code || '—') + (c.group ? (' في ' + c.group) : '') + '.', false));
+      else if (st.length > 1 && !c.group) {
+        out.push(note('الكود ده متكرر في أكتر من مجموعة:', SM));
+        st.slice(0, 6).forEach(function (s) {
+          out.push(note('• ' + (s.name || 'بدون اسم') + ' — ' + (GRADES[s.grade] || s.grade) + ' — ' + (s.group || 'بدون مجموعة'), P));
+        });
+      } else {
+        var s0 = st[0];
+        out.push(note('ده بتاع: ' + (s0.name || 'بدون اسم'), P));
+        out.push(note((GRADES[s0.grade] || s0.grade || '') + ' — ' + (s0.group || 'بدون مجموعة'), SM));
+      }
+      return card(out);
+    }
+
+    var gradeTxt = GRADES[gradeFor(c)] || '—';
+    var where = c.kind === 'add'
+      ? ('استيراد طلبة — ' + gradeTxt + (c.group ? (' — ' + c.group) : ''))
+      : ('دفعة واحدة — ' + gradeTxt + (c.group ? (' — ' + c.group) : ''));
+    out.push(note('هيتسجل في: ' + where, P));
+    out.push(el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, [
+      el('button', { style: BTN2, text: 'تمام', onclick: function () { state.pending = false; apply(c); } }),
+      el('button', {
+        style: BTN3, text: 'الغي',
+        onclick: function () { state.cmd = null; state.pending = false; state.applyMsg = msg('اتلغى — مفيش أي حاجة اتسجلت.', true); render(); }
+      })
+    ]));
+    out.push(note('أو قول «تمام» تنفّذ، أو «الغي» تلغي.', SM));
+    if (state.applyMsg) out.push(state.applyMsg);
+    return card(out);
+  }
+
+  function askWhich(hits, cmd) {
+    state.cmd = null;
+    state.pending = false;
+    var out = [note('فيه أكتر من طالب بالاسم ده — تقصد مين؟', P)];
+    var box = el('div', { style: 'display:flex;flex-direction:column;gap:8px' });
+    hits.slice(0, 6).forEach(function (s) {
+      box.appendChild(el('button', {
+        style: BTN, text: (s.name || '') + ' — كود ' + (s.code || '—') + ' — ' + (s.group || 'بدون مجموعة'),
+        onclick: function () {
+          var c2 = JSON.parse(JSON.stringify(cmd));
+          c2.student = s;
+          state.cmd = c2;
+          state.pending = (c2.kind === 'att' || c2.kind === 'pay');
+          state.answer = null;
+          render();
+        }
+      }));
+    });
+    out.push(box);
+    state.answer = card(out);
+    render();
+  }
+
+  function blockFor(c) {
+    if (c.kind === 'add') {
+      var f = [c.code || '', c.name || '', c.phone || '', c.parent || '', c.group || ''];
+      while (f.length && !f[f.length - 1]) f.pop();
+      return f.join('، ');
+    }
+    var lines = [];
+    if (c.group && !/[-\u2013\u2014\/]/.test(c.group)) lines.push('مجموعة ' + c.group);
+    lines.push([c.code || '', c.hw || '-', c.exam || '-'].join('\t'));
+    return lines.join('\n');
+  }
+  function copyFor(c) {
+    copyText(blockFor(c)).then(function () {
+      state.applyMsg = msg('اتنسخ ✓ — الصقه في ' + (c.kind === 'add' ? '«استيراد طلبة»' : '«دفعة واحدة»') + '.', true);
+      render();
+    }).catch(function () {
+      state.applyMsg = msg('مقدرتش أنسخ. اضغط «افتح … بالبيانات».', false);
+      render();
+    });
+  }
+  function gradeFor(c) {
+    if (c.grade) return c.grade;
+    var st = findStudent(list(), c.code, c.group);
+    if (st.length && st[0].grade) return String(st[0].grade);
+    if (c.group) {
+      var byGroup = list().filter(function (r) { return String(r.group || '').trim() === String(c.group).trim(); });
+      if (byGroup.length && byGroup[0].grade) return String(byGroup[0].grade);
+    }
+    return '1';
+  }
+  function apply(c) {
+    if (c.kind === 'att' || c.kind === 'pay') { applyMark(c); return; }
+    var block = blockFor(c);
+    var grade = c.grade || gradeFor(c) || '';
+    var run = c.kind === 'add' ? fillImport(grade, block) : fillBulk(grade, c.group, block);
+    state.applyMsg = note('بفتح الشاشة…');
+    render();
+    run.then(function (r) {
+      if (!r || !r.ok) {
+        state.applyMsg = msg((r && r.why) || 'مقدرتش أفتح الشاشة. انسخ والصق بإيدك.', false);
+      } else {
+        state.applyMsg = msg('اتفتحت الشاشة وفيها البيانات — راجعها ودوس زرار التأكيد بتاعها.', true);
+        speak('تمام');
+      }
+      render();
+      resumeQueue();
+    }).catch(function (e) {
+      state.applyMsg = msg('حصلت مشكلة (' + (e && e.message) + '). انسخ والصق بإيدك.', false);
+      render();
+    });
+  }
+
+  /* =====================================================================
+     السماع — بيبدأ لوحده، وبيستنى سكتة حقيقية قبل ما ينهي الدور
+     ===================================================================== */
+  function SR() { return window.SpeechRecognition || window.webkitSpeechRecognition; }
+
+  var L = {
+    state: 'idle', why: '', rec: null, want: false, wakeMode: true,
+    segment: '', interim: '', quiet: 0, lastAt: 0, startedAt: 0,
+    noSpeech: 0, hold: 0, committing: false, restart: 0,
+    meter: null, meterCtx: null, meterStream: null, meterOff: false,
+    maxLevel: 0, level: 0, weakNote: '', ticker: 0
+  };
+
+  function setState(s, why) {
+    L.state = s;
+    L.why = why || '';
+    paint();
+    if (root) render();
+  }
+
+  function pauseMs() { return prefs().pauseMs; }
+
+  /* المؤشر الصغير — بيبان دايمًا وبيقول الحقيقة */
+  function stateLine() {
+    if (L.state === 'denied') return '🔇 المايك مقفول — دوس واسمح';
+    if (L.state === 'unsupported') return '⌨️ الكلام مش مدعوم — اكتب';
+    if (L.state === 'paused') return '⏸️ السماع وقف — المنصة في الخلفية';
+    if (L.state === 'error') return '🔇 السماع وقف — دوس تشغّله';
+    if (L.state === 'starting') return '🎙️ بجهّز المايك…';
+    if (L.state === 'listening') return L.wakeMode ? ('🎙️ بيسمع — قول «' + getWake() + '»') : '🔴 بسمعك…';
+    if (L.state === 'locked') return '';
+    return '🎤 المساعد جاهز';
+  }
+  function stateColor() {
+    if (L.state === 'denied' || L.state === 'error') return '#fca5a5';
+    if (L.state === 'paused' || L.state === 'locked') return '#94a3b8';
+    return '#5eead4';
+  }
+
+  function paint() {
+    var p = document.getElementById('omda-voice-state');
+    if (!p && document.body) {
+      p = el('div', {
+        id: 'omda-voice-state', dir: 'rtl',
+        style: 'position:fixed;left:10px;bottom:152px;z-index:2147482001;max-width:62vw;padding:6px 10px;' +
+          'border-radius:999px;font:inherit;font-size:12px;line-height:1.45;display:none;direction:rtl;' +
+          'background:rgba(6,26,29,.95);border:1px solid #2dd4bf;color:#5eead4;cursor:pointer',
+        onclick: open
+      });
+      document.body.appendChild(p);
+    }
+    var f = document.getElementById('omda-voice-fab');
+    var txt = stateLine();
+    if (L.weakNote && L.state === 'listening') txt = '🔈 ' + L.weakNote;
+    if (p) {
+      if (p.textContent !== txt) p.textContent = txt;
+      p.style.display = txt ? 'block' : 'none';
+      p.style.color = stateColor(); p.style.borderColor = stateColor();
+    }
+    if (f) {
+      f.textContent = (L.state === 'listening') ? '🎙️' : (L.state === 'denied' || L.state === 'error' ? '🔇' : '🎤');
+      f.style.borderColor = stateColor();
+      f.style.color = stateColor();
+      f.style.display = L.state === 'locked' ? 'none' : '';
+    }
+    gate();
+  }
+
+  /* مؤشر مستوى الصوت اتشال: كان بيفتح المايك مرتين (مرة للتعرف ومرة للقياس)
+     وده اللي كان بيعلّق المنصة على الموبايل. الاعتماد بقى على التعرف نفسه. */
+  function startMeter() { return; }
+  function stopMeter() {
+    if (L.ticker) { clearInterval(L.ticker); L.ticker = 0; }
+    try { if (L.meterStream) L.meterStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+    try { if (L.meterCtx) L.meterCtx.close(); } catch (e) {}
+    L.meter = null; L.meterCtx = null; L.meterStream = null;
+  }
+
+  function bestAlt(res) {
+    var best = '';
+    var n = res.length || 1;
+    for (var i = 0; i < n; i++) {
+      var cand = String((res[i] && res[i].transcript) || '').trim();
+      if (!cand) continue;
+      if (!best) { best = cand; continue; }
+      if (scoreText(cand) > scoreText(best)) best = cand;
+    }
+    return best;
+  }
+  function scoreText(s) {
+    var t = norm(s), sc = 0;
+    if (findWake(t)) sc += 5;
+    (t.match(/[0-9]+/g) || []).forEach(function () { sc += 1; });
+    ['كام', 'مين', 'حضر', 'غاب', 'دفع', 'مدفعش', 'مجموعه', 'بيانات', 'واجب', 'امتحان', 'ضيف', 'الطلبه', 'اسبوع'].forEach(function (w) {
+      if (t.indexOf(w) >= 0) sc += 1;
+    });
+    return sc;
+  }
+
+  function clearQuiet() { if (L.quiet) { clearTimeout(L.quiet); L.quiet = 0; } }
+  function armQuiet() {
+    clearQuiet();
+    if (!L.segment) return;
+    L.quiet = setTimeout(function () { L.quiet = 0; commitTurn(); }, pauseMs());
+  }
+
+  function startRec(wakeMode) {
+    var Ctor = SR();
+    if (!Ctor) { setState('unsupported', 'المتصفح ده مش بيدعم الكلام — استخدم الكتابة.'); return; }
+    if (locked()) { setState('locked'); return; }
+    if (L.hold > 0) return;
+    if (L.rec) { try { L.rec.abort(); } catch (e) {} L.rec = null; }
+    L.wakeMode = wakeMode !== false;
+    L.segment = ''; L.interim = ''; L.maxLevel = 0; L.weakNote = '';
+    var r = new Ctor();
+    L.rec = r;
+    r.lang = 'ar-EG';
+    r.continuous = true;
+    r.interimResults = true;
+    r.maxAlternatives = 3;
+    setState('starting', '');
+    r.onstart = function () {
+      L.startedAt = Date.now();
+      L.noSpeech = 0;
+      setState('listening', '');
+      startMeter();
+    };
+    r.onresult = function (ev) {
+      var full = '', interim = '';
+      for (var i = 0; i < ev.results.length; i++) {
+        var t = bestAlt(ev.results[i]);
+        if (!t) continue;
+        if (ev.results[i].isFinal) full += t + ' ';
+        else interim += t + ' ';
+      }
+      L.segment = (full + ' ' + interim).replace(/\s+/g, ' ').trim();
+      L.lastAt = Date.now();
+      L.noSpeech = 0;
+      if (L.weakNote) L.weakNote = '';
+      /* الرسم مش مع كل كلمة: مرتين في الثانية بالكتير */
+      var now = Date.now();
+      if (!L.paintAt || now - L.paintAt > 450) {
+        L.paintAt = now;
+        paint();
+        if (root) render();
+      }
+      armQuiet();
+    };
+    r.onerror = function (ev) {
+      var code = ev && ev.error;
+      if (code === 'no-speech') {
+        L.noSpeech++;
+        if (L.noSpeech >= 2) L.weakNote = 'مش سامع صوت — اتكلم أقرب للموبايل';
+        paint(); if (root) render();
+        return;
+      }
+      if (code === 'aborted') return;
+      if (code === 'audio-capture') {
+        /* المايك مشغول ببرنامج تاني — بنقفل مؤشر المستوى ونجرب تاني */
+        L.meterOff = true; stopMeter();
+        setState('starting', '');
+        scheduleRestart(400);
+        return;
+      }
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        stopMeter();
+        L.want = false;
+        setState('denied', code === 'not-allowed'
+          ? 'المايك مقفول للمنصة. دوس على المؤشر ده واسمح للمايك من كروم.'
+          : 'المايك مقفول من النظام نفسه.');
+        return;
+      }
+      if (code === 'network') {
+        setState('error', 'التعرف على الكلام محتاج نت. جرب تاني أو اكتب.');
+        return;
+      }
+      setState('error', 'حصلت مشكلة في السماع (' + code + ').');
+    };
+    r.onend = function () {
+      L.rec = null;
+      stopMeter();
+      if (L.committing) return;
+      if (locked()) { setState('locked'); return; }
+      if (L.want && document.visibilityState === 'visible') {
+        if (Date.now() - L.startedAt < 900) L.restart++; else L.restart = 0;
+        if (L.restart > 6) {
+          L.want = false;
+          setState('error', 'السماع مش عارف يشتغل على الجهاز ده. دوس على المؤشر عشان تجربه تاني.');
+          return;
+        }
+        /* كل محاولة فاشلة بنستنى أطول: نص ثانية، ثانية، اتنين… لحد ٨ ثواني */
+        var backoff = Math.min(8000, 400 * Math.pow(2, L.restart));
+        scheduleRestart(backoff);
+        return;
+      }
+      if (L.state === 'listening' || L.state === 'starting') setState('idle', '');
+    };
+    try { r.start(); } catch (e) { setState('error', 'مقدرتش أشغل المايك. دوس تشغّله تاني.'); }
+  }
+
+  function scheduleRestart(ms) {
+    setTimeout(function () {
+      if (!L.want || L.hold > 0 || L.rec || locked()) return;
+      if (document.visibilityState !== 'visible') return;
+      startRec(L.wakeMode);
+    }, ms || 300);
+  }
+
+  function stopRec() {
+    clearQuiet();
+    var r = L.rec;
+    L.rec = null;
+    stopMeter();
+    if (r) { try { r.onend = null; r.abort(); } catch (e) { try { r.stop(); } catch (e2) {} } }
+  }
+
+  function commitTurn() {
+    clearQuiet();
+    var text = String(L.segment || '').trim();
+    if (!text) { scheduleRestart(250); return; }
+    if (L.wakeMode) {
+      var hit = findWake(text);
+      if (!hit) { L.segment = ''; scheduleRestart(250); return; }      /* كلام مش موجه لينا */
+      text = String(hit.after || '').trim();
+      if (!text) {
+        state.applyMsg = msg('سامعك — قول الأمر بعد «' + getWake() + '».', true);
+        if (root) render();
+        L.segment = '';
+        scheduleRestart(300);
+        return;
+      }
+    }
+    L.committing = true;
+    stopRec();
+    L.committing = false;
+    L.segment = ''; L.interim = '';
+    handle(text);
+  }
+
+  /* =====================================================================
+     قفل المنصة: مفيش مايك ولا أزرار عايمة وهو مقفول
+     ===================================================================== */
+  function locked() {
+    try {
+      var l = document.querySelector('.sc-lock');
+      if (!l) return false;
+      /* شاشة القفل فيها خانة باسورد. المنصة نفسها بتلبس نفس الكلاس، فبنفرق بالخانة. */
+      return !!l.querySelector('input[type="password"]');
+    } catch (e) { return false; }
+  }
+  function gate() {
+    var ids = ['omda-voice-fab', 'omda-ai-fab', 'omda-sync-fab'];
+    var off = locked();
+    ids.forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.style.display = off ? 'none' : '';
+    });
+    var p = document.getElementById('omda-voice-state');
+    if (p && off) p.style.display = 'none';
+  }
+  var lockSeen = null;
+  function watchLock() {
+    var apply = function () {
+      var now = locked();
+      if (now === lockSeen) { gate(); return; }
+      lockSeen = now;
+      if (now) {
+        L.want = false;
+        stopRec();
+        setState('locked', '');
+        if (root) close();
+      } else {
+        L.want = prefs().auto;
+        L.wakeMode = true;
+        gate();
+        if (L.want) { setState('starting', ''); setTimeout(function () { if (!L.rec && !locked()) startRec(true); }, 600); }
+        else setState('idle', '');
+      }
+      gate();
+    };
+    try {
+      new MutationObserver(apply).observe(document.body, { childList: true, subtree: true });
+    } catch (e) {}
+    apply();
+  }
+
+  function refreshRows() {
+    return readAll().then(function (l) {
+      state.rows = l;
+      state.groups = groupNames(l);
+      return l;
+    }).catch(function () { return state.rows || []; });
+  }
+
+  /* =====================================================================
+     الدور: يسمع → يفهم → (من البيانات) → يقول
+     ===================================================================== */
+  var STOP_WORDS = ['خلاص', 'بس كده', 'كفايه', 'كفاية', 'قفل', 'اسكت', 'انهي', 'انهاء'];
+  function isStop(text) {
+    var t = norm(text);
+    return STOP_WORDS.some(function (w) { return t === norm(w) || t.indexOf(norm(w)) === 0; });
+  }
+  function isQuestion(t) {
+    return /(كام|قد ايه|امتي|امتى|ميعاد|بتبدا|بيبدا|درجات|درجه|مين|ليه|هل|ايه|فين|اخر|آخر|عدد|محتاج|متاخر|مدفعوش|مجموعات)/.test(t);
+  }
+  function topicOf(t) {
+    if (/درج|امتحان|جاب|رصد/.test(t)) return 'grades';
+    if (/واجب/.test(t)) return 'hw';
+    if (/دفع|مصاريف|مدفوع/.test(t)) return 'pay';
+    if (/حضر|حضور|غاب|غياب/.test(t)) return 'att';
+    return 'info';
+  }
+  function extractName(text) {
+    var raw = lat(text);
+    var stop = ['حضر', 'حضور', 'غاب', 'غياب', 'سجل', 'دفع', 'دفعت', 'مصاريف', 'سدد', 'سداد',
+      'الطالب', 'طالب', 'الطالبه', 'مجموعه', 'رقم', 'كود', 'النهارده', 'اليوم', 'في', 'من', 'عن',
+      'بيانات', 'بياناته', 'معلومات', 'معلوماته', 'تفاصيل', 'ملفه', 'هات', 'لي', 'قولي', 'عايز',
+      'اعرف', 'اقرا', 'بصوت', 'عالي', 'ده', 'دي', 'هو', 'هي', 'بتاع', 'بتاعت', 'اسمه', 'الاسم',
+      'كام', 'مره', 'مرة', 'قد', 'ايه', 'ليه', 'هل', 'امتي', 'امتى', 'اخر', 'آخر', 'درجات', 'درجه',
+      'امتحان', 'واجب', 'شهر', 'شهور', 'مين', 'عدد', 'واحد', 'حاجات', 'حاجه'];
+    var g = groupFrom(norm(raw), list());
+    var gWords = g ? norm(g).split(' ') : [];
+    var out = [];
+    String(raw).split(/\s+/).forEach(function (w) {
+      var n = norm(w);
+      if (!n || /^[0-9]+$/.test(n)) return;
+      if (gWords.indexOf(n) >= 0) return;
+      if (stop.indexOf(n) >= 0) return;
+      out.push(w);
+    });
+    return out.join(' ').trim();
+  }
+  /* الذاكرة داخل الجلسة: آخر طالب اتكلمنا عنه، وآخر مجموعة */
+  var mem = { student: null, group: '', kind: '' };
+  function remember(s) {
+    if (s && s.name) { mem.student = s; if (s.group) mem.group = s.group; }
+  }
+  function resolveStudent(text) {
+    var t = norm(wordsToDigits(text));
+    var code = explicitCode(t);
+    var group = groupFrom(t, list());
+    if (group) mem.group = group;
+    var name = extractName(text);
+    var hits = code ? findStudent(list(), code, group) : (name ? findByName(list(), name) : []);
+    if (!hits.length && !code && !name && /الباقي|الباقيين|هو|باقي/.test(t) && mem.student) hits = [mem.student];
+    return { hits: hits, code: code, group: group || mem.group, name: name };
+  }
+
+  function showAnswer(a) {
+    state.cmd = null;
+    state.pending = false;
+    state.answer = answerCard(a);
+    render();
+    if (a.text) speak(a.speech || a.text);
+  }
+
+  /* جملة فيها أكتر من طلب: «حضر كريم وضيف مصاريفه» */
+  var VERBS = ['حضر', 'سجل حضور', 'غاب', 'دفع', 'ضيف', 'جاب', 'رصد'];
+  function splitIntents(text) {
+    var raw = String(text || '').trim();
+    /* نقسم قبل الفعل بس، عشان «واجب» و«ولي أمر» مايتقسموش */
+    var parts = raw.split(/\s+(?:ثم\s+)?(?=و?(?:حضر|غاب|دفع|ضيف|أضيف|اضيف|سجل|جاب|رصد|امتحان)(?=\s|$))/);
+    parts = parts.map(function (p) { return String(p || '').replace(/^\s*و(?=[\u0621-\u064A])/, '').trim(); }).filter(Boolean);
+    if (parts.length < 2) return [raw];
+    var acts = parts.filter(function (p) { return VERBS.some(function (v) { return norm(p).indexOf(norm(v)) >= 0; }); });
+    return acts.length >= 2 ? parts : [raw];
+  }
+
+  function handle(text) {
+    var t = String(text || '').trim();
+    if (!t) { resumeSoon(); return; }
+    var parts = splitIntents(t);
+    state.queue = parts.slice(1);
+    runOne(parts[0]);
+  }
+
+  function runOne(t) {
+    turn.text = t;
+    turn.nums = [];
+    lastText = t;
+    var my = ++turn.id;
+    refreshRows().then(function () {
+      if (my !== turn.id) return;
+      try { handleInner(t); } catch (e) {
+        state.err = 'حصلت مشكلة وأنا بفهم الأمر. جرب تاني.';
+        render();
+      }
+      if (!awaiting() && state.queue && state.queue.length) {
+        var next = state.queue.shift();
+        setTimeout(function () { runOne(next); }, 350);
+        return;
+      }
+      if (!awaiting()) resumeSoon();
+    });
+  }
+  /* أي أمر بيكتب بيانات لازم يستنى «تمام» — والطابور بيقف وراه */
+  function awaiting() {
+    var k = state.cmd && state.cmd.kind;
+    return !!(state.pending || k === 'att' || k === 'pay' || k === 'add' || k === 'grades');
+  }
+  function resumeQueue() {
+    if (state.queue && state.queue.length) {
+      var next = state.queue.shift();
+      setTimeout(function () { runOne(next); }, 400);
+    } else {
+      resumeSoon();
+    }
+  }
+
+  function handleInner(text) {
+    state.err = '';
+    state.answer = null;
+    var t = norm(wordsToDigits(text));
+
+    if (state.cmd && awaiting()) {
+      if (isYes(text)) { var pend = state.cmd; state.pending = false; apply(pend); return; }
+      if (isNo(text)) {
+        state.cmd = null; state.pending = false;
+        state.applyMsg = msg('اتلغى — مفيش أي حاجة اتسجلت.', true);
+        render(); resumeQueue(); return;
+      }
+    }
+
+    if (/^(?:تراجع|التراجع|ارجع|رجع)/.test(t)) { undoMark(); return; }
+
+    var who = resolveStudent(text);
+    if (who.hits.length === 1) remember(who.hits[0]);
+
+    /* اسم لوحده («ومريم؟») = بيانات الطالب */
+    var cmd0 = parseCommand(text, { groups: state.groups || [] });
+    if (!cmd0.kind && !isQuestion(t) && who.hits.length === 1 && t.split(' ').length <= 4 && !/ضيف|اضيف|اضف|سجل/.test(t)) {
+      showAnswer({ text: readTextOf(who.hits[0]) });
+      return;
+    }
+
+    /* ١) أي سؤال: الإجابة من بيانات الجهاز بس */
+    if (isQuestion(t)) {
+      var ans = answerLocal(text);
+      if (ans) { showAnswer(ans); return; }
+      if (who.hits.length === 1) {
+        var s = who.hits[0];
+        remember(s);
+        var what = topicOf(t);
+        var sa = what === 'info' ? null : studentAnswer(s, what);
+        if (sa) { showAnswer(sa); return; }
+        showAnswer({ text: readTextOf(s) });
+        return;
+      }
+      if (who.hits.length > 1) { askWhich(who.hits, { kind: 'read', code: who.code, group: who.group, name: who.name }); return; }
+      /* مش عارفين نجاوب من البيانات — الموديل بس يصنّف، ومفيش إجابة من عنده */
+      if (!state.info || state.info.ai) { askAI(text); return; }
+      showAnswer({ text: HONEST });
+      return;
+    }
+
+    /* ٢) أوامر على المنصة */
+    var cmd = parseCommand(text, { groups: state.groups || [] });
+    if (cmd.kind === 'read') cmd.speak = /اقرا|بصوت|قولي/.test(t);
+
+    if ((cmd.kind === 'read' || cmd.kind === 'lookup') && !cmd.name && !cmd.code) cmd.name = who.name;
+    if (cmd.kind === 'read' || cmd.kind === 'lookup') {
+      var hitsR = cmd.code ? findStudent(list(), cmd.code, cmd.group) : (cmd.name ? findByName(list(), cmd.name) : []);
+      if (!hitsR.length) {
+        state.cmd = null; state.pending = false;
+        state.answer = card([note(emit(cmd.name
+          ? ('مفيش طالب بالاسم «' + cmd.name + '» عندك — عايز أدور بالكود؟')
+          : ('مفيش طالب بالكود ' + (cmd.code || '—') + (cmd.group ? (' في ' + cmd.group) : '') + ' — عايز أدور بالاسم؟')), P)]);
+        render();
+        return;
+      }
+    }
+    if (cmd.kind === 'att' || cmd.kind === 'pay') {
+      if (!cmd.name && !cmd.code) { cmd.name = who.name; cmd.code = who.code; }
+      var hits = cmd.code ? findStudent(list(), cmd.code, cmd.group) : (cmd.name ? findByName(list(), cmd.name) : []);
+      if (hits.length > 1 && !cmd.group) { askWhich(hits, cmd); return; }
+      if (hits.length === 1) { cmd.student = hits[0]; remember(hits[0]); }
+      if (!cmd.student && !cmd.group) {
+        state.err = 'تقصد مين؟ قول اسم الطالب أو الكود، أو اسم المجموعة.';
+        render(); return;
+      }
+    }
+    if (cmd.kind && !cmd.code && !cmd.name) {
+      state.cmd = null; state.pending = false;
+      state.err = cmd.kind === 'add' ? 'اسم الطالب إيه؟'
+        : cmd.kind === 'grades' ? 'درجات مين؟ قول الاسم أو الكود.'
+        : 'مين الطالب؟ قول الاسم أو الكود.';
+      render(); return;
+    }
+    if (!cmd.kind) {
+      if (!state.info || state.info.ai) { askAI(text); return; }
+      state.cmd = null;
+      state.err = 'الجهاز ده مش مفعّل عليه المساعد الذكي. فعّله من شاشة «الأجهزة»، أو قول الأمر بالكود: «رقم ١١ في مجموعة أ جاب ١٨ في الواجب».';
+      render(); return;
+    }
+    state.cmd = cmd;
+    state.applyMsg = null;
+    state.pending = (cmd.kind === 'add' || cmd.kind === 'grades');
+    render();
+    if (cmd.kind === 'lookup') speak('تمام');
+    if (cmd.kind === 'read') { var tx = readText(cmd); if (tx) speak(tx); }
+  }
+
+  function askAI(text) {
+    state.cmd = null;
+    state.err = '';
+    state.busy = true;
+    L.hold++;
+    render();
+    authed({ action: 'aiPlan', text: text, hint: { groups: state.groups || [] } }).then(function (r) {
+      state.busy = false;
+      L.hold--;
+      if (!r) { state.err = 'مش قادر أكلم السيرفر. جرب تاني.'; render(); resumeSoon(); return; }
+      if (!r.ok) {
+        var why = {
+          quota: 'خلصت حصة النهاردة من المساعد الذكي عند جوجل، وبترجع بكرة. ده مش غلط في كلامك.',
+          daily_limit: 'وصلت لحد المساعد النهاردة. بكرة يرجع.',
+          busy: 'جوجل مشغولة دلوقتي. جرب تاني بعد شوية.',
+          google_error: 'جوجل مشغولة دلوقتي. جرب تاني بعد شوية.',
+          google_unreachable: 'مش قادر أوصل لجوجل من السيرفر. جرب تاني بعد شوية.',
+          model_missing: 'موديل الفهم مش متاح دلوقتي. جرب تاني.',
+          model_failed: 'الموديل وقف وهو بيجاوب. جرب تاني.',
+          bad_plan: 'الموديل رد بشكل مش مفهوم. جرب تصيغ الأمر بطريقة تانية.',
+          no_key: 'مفتاح المساعد مش متسجل. اتحفظ من شاشة المساعد.',
+          key_rejected: 'جوجل رفضت المفتاح. اعمله مفتاح جديد.',
+          no_ai_access: 'الجهاز ده مش مفعّل عليه المساعد الذكي. فعّله من شاشة «الأجهزة».',
+          unauthorized: 'الجهاز مش مربوط صح. ادخل من شاشة المزامنة.',
+          no_perm: 'السيرفر مش متصرّح له يكلم جوجل. محتاج إذن جديد.',
+          empty: 'مسمعتش كلام.'
+        };
+        state.err = why[r.error] || ('المساعد مقدرش ينفّذ الأمر (' + r.error + ').');
+        render(); resumeSoon(); return;
+      }
+      if (!r.action || r.action.action === 'none') {
+        state.err = 'مش فاهم الأمر ده. جرب: «كام طالب في مجموعة أ»، «مين مدفعش»، «بيانات كريم»، «رقم ١١ جاب ١٨ في الواجب».';
+        render(); resumeSoon(); return;
+      }
+      var a = scrubPlan(r.action, text);
+      if (a.ask && (!a.action || a.action === 'none')) {
+        state.answer = card([note('محتاج أعرف حاجة صغيرة: ' + String(a.ask).slice(0, 120), P)]);
+        render(); resumeSoon(); return;
+      }
+      if (a.action === 'answer') {
+        /* الموديل مقالش أي معلومة — بنجاوب من البيانات نفسها أو نقول مش عندنا */
+        var loc = answerLocal(text) || (function () {
+          var w = resolveStudent(text);
+          if (w.hits.length === 1) {
+            var sa = studentAnswer(w.hits[0], topicOf(norm(wordsToDigits(text))));
+            if (sa) return sa;
+          }
+          return null;
+        })();
+        if (loc) { showAnswer(loc); resumeSoon(); return; }
+        showAnswer({ text: HONEST });
+        resumeSoon(); return;
+      }
+      var aiCmd = {
+        kind: a.action, code: String(a.code || '').replace(/[^0-9]/g, ''), name: String(a.name || ''),
+        phone: String(a.phone || '').replace(/[^0-9]/g, ''), parent: String(a.parent || '').replace(/[^0-9]/g, ''),
+        group: String(a.group || ''), grade: String(a.grade || ''), hw: String(a.hw || ''), exam: String(a.exam || ''),
+        present: a.present !== false, raw: text.trim(), ai: true
+      };
+      if (aiCmd.kind === 'att' || aiCmd.kind === 'pay') {
+        var hits1 = aiCmd.code ? findStudent(list(), aiCmd.code, aiCmd.group)
+                               : (aiCmd.name ? findByName(list(), aiCmd.name) : []);
+        if (hits1.length > 1 && !aiCmd.group) { askWhich(hits1, aiCmd); resumeSoon(); return; }
+        if (hits1.length === 1) aiCmd.student = hits1[0];
+        if (!aiCmd.student && !aiCmd.group) {
+          state.err = aiCmd.kind === 'att' ? 'فهمت إنك بتسجل حضور — مين الطالب؟' : 'فهمت إنك بتسجل دفع — مين الطالب؟';
+          render(); resumeSoon(); return;
+        }
+      }
+      if ((aiCmd.kind === 'add' || aiCmd.kind === 'grades' || aiCmd.kind === 'lookup' || aiCmd.kind === 'read') && !aiCmd.code && !aiCmd.name) {
+        state.err = 'فهمت إنك بتتكلم عن طالب، بس مفيش كود ولا اسم واضح في كلامك.';
+        render(); resumeSoon(); return;
+      }
+      state.cmd = aiCmd;
+      state.pending = (aiCmd.kind === 'add' || aiCmd.kind === 'grades');
+      state.applyMsg = null;
+      render();
+      if (aiCmd.kind === 'read') { var tx2 = readText(aiCmd); if (tx2) speak(tx2); }
+      resumeSoon();
+    }).catch(function () {
+      state.busy = false;
+      L.hold--;
+      state.err = 'مقدرتش أفهم الأمر (مشكلة في الاتصال).';
+      render(); resumeSoon();
+    });
+  }
+
+  function resumeSoon() {
+    if (!L.want || L.hold > 0 || locked()) return;
+    setTimeout(function () {
+      if (!L.want || L.hold > 0 || L.rec || locked()) return;
+      if (document.visibilityState !== 'visible') return;
+      (function waitSpeak(n) {
+        if (speaking() && n > 0) { setTimeout(function () { waitSpeak(n - 1); }, 300); return; }
+        if (!L.rec && L.want && !locked()) startRec(L.wakeMode);
+      })(30);
+    }, 250);
+  }
+
+  function authed(body) {
+    var c = null;
+    try { c = JSON.parse(localStorage.getItem(CFG_KEY) || 'null'); } catch (e) {}
+    if (!c || !c.url || !c.deviceId || !c.key) return Promise.reject(new Error('not-paired'));
+    body.device = c.deviceId;
+    body.key = c.key;
+    return fetch(c.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow' })
+      .then(function (r) { return r.json(); });
+  }
+
+  /* =====================================================================
+     لوحة المساعد
+     ===================================================================== */
+  function head() {
+    return el('div', { style: 'display:flex;align-items:center;gap:8px' }, [
+      el('button', { style: BTN + ';flex:none', text: '✕', onclick: close }),
+      el('h2', { style: H + ';flex:1', text: 'المساعد' }),
+      el('span', { style: SM + ';flex:none;font-size:11px;direction:ltr', dir: 'ltr', text: state.build || '…' })
+    ]);
+  }
+
+  function open() {
+    if (locked()) return;
+    if (root) { render(); return; }
+    root = el('div', { style: CSS, dir: 'rtl', id: 'omda-voice-screen' });
+    document.body.appendChild(root);
+    state.step = 'idle';
+    render();
+    refreshRows().then(function () { if (root) render(); });
+    fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { state.build = String((j && j.build) || ''); if (root) render(); })
+      .catch(function () {});
+    if (window.OmdaSync && window.OmdaSync.cfg && window.OmdaSync.cfg()) {
+      (function loadStatus(tries) {
+        authed({ action: 'aiStatus' }).then(function (st) {
+          if (st && st.ok) { state.info = st; if (root) render(); return; }
+          if (tries > 1) setTimeout(function () { loadStatus(tries - 1); }, 1200);
+        }).catch(function () { if (tries > 1) setTimeout(function () { loadStatus(tries - 1); }, 1500); });
+      })(3);
+    }
+  }
+  function close() {
+    if (root && root.parentNode) root.parentNode.removeChild(root);
+    root = null;
+  }
+
+  function render() {
+    if (!root) return;
+    root.innerHTML = '';
+    root.appendChild(head());
+    var body = [];
+    var supported = !!SR();
+
+    body.push(el('p', {
+      style: P + ';color:' + stateColor() + ';font-weight:700',
+      text: stateLine() + (L.why ? (' — ' + L.why) : '')
+    }));
+
+    body.push(el('button', {
+      style: 'width:100%;min-height:92px;border-radius:24px;border:2px solid ' + (L.state === 'listening' ? '#fca5a5' : '#2dd4bf') +
+        ';background:' + (L.state === 'listening' ? 'rgba(252,165,165,.14)' : 'rgba(45,212,191,.12)') +
+        ';color:' + (L.state === 'listening' ? '#ffd9d3' : '#5eead4') + ';font:inherit;font-weight:800;font-size:19px;cursor:pointer',
+      text: L.state === 'listening' ? '🔴 بسمعك… (دوس لو خلصت كلامك)' : '🎤 دوس واتكلم',
+      onclick: function () {
+        if (L.state === 'listening') { commitTurn(); return; }
+        L.want = true; L.wakeMode = false;
+        setPrefs({ auto: true });
+        startRec(false);
+      }
+    }));
+
+    if (!supported) body.push(msg('المتصفح ده مش بيدعم الكلام. اكتب الأمر تحت.', false));
+    if (L.segment) body.push(note('بسمع: «' + L.segment + '»', SM));
+    if (L.weakNote) body.push(msg('🔈 ' + L.weakNote, false));
+
+    if (!state.typing) {
+      body.push(el('button', { style: BTN3, text: '⌨️ اكتب بدل ما تتكلم', onclick: function () { state.typing = true; render(); } }));
+    } else {
+      body.push(note('اكتب الأمر:', SM));
+      var inp = el('input', { style: INP, placeholder: 'مثال: كام طالب في مجموعة أ', value: lastText });
+      body.push(inp);
+      body.push(el('button', {
+        style: BTN, text: 'نفّذ المكتوب',
+        onclick: function () { var v = inp.value.trim(); if (v) { lastText = v; handle(v); } }
+      }));
+    }
+
+    if (state.cmd) body.push(cmdCard(state.cmd));
+    if (state.answer) body.push(state.answer);
+    if (state.busy) body.push(note('بفهم الأمر… يتيمه لحظة.', SM));
+    if (state.err) body.push(msg(state.err, false));
+    if (state.applyMsg) body.push(state.applyMsg);
+    root.appendChild(card(body));
+    root.appendChild(settingsCard());
+  }
+
+  function settingsCard() {
+    var v = pickVoice();
+    var body = [
+      note('صوت الرد', P),
+      note(v ? ('بيتكلم بصوت: ' + v.name + ' (' + v.lang + ')')
+             : (voiceReady ? 'الموبايل ده مفيهوش صوت عربي. نزّل صوت عربي من إعدادات الموبايل ← الكلام / Text-to-speech ← عربي.'
+                           : 'بجيب أصوات الموبايل…'), SM),
+      el('button', {
+        style: BTN, text: 'اسمع تجربة',
+        onclick: function () {
+          if (!hasArabic()) { state.err = 'مفيش صوت عربي على الموبايل — نزّله من إعدادات الكلام.'; render(); return; }
+          speak('تمام');
+        }
+      }),
+      note('السماع', P),
+      note(L.want ? 'بيبدأ لوحده مع المنصة ويفضل شغال وانت بتتنقل بين شاشاتها.' : 'مقفول دلوقتي.', SM),
+      note('كروم على أندرويد بيوقف السماع لو الشاشة قفلت أو المنصة راحت للخلفية — ده قيد المتصفح، والمؤشر بيقول لما يحصل.', SM),
+      el('button', {
+        style: L.want ? BTN + ';border-color:#fca5a5;color:#fca5a5' : BTN2,
+        text: L.want ? 'اقفل السماع' : 'شغّل السماع',
+        onclick: function () {
+          if (L.want) { L.want = false; stopRec(); setState('idle', ''); setPrefs({ auto: false }); }
+          else { L.want = true; setPrefs({ auto: true }); setState('starting', ''); startRec(true); }
+          render();
+        }
+      }),
+      el('div', { style: 'display:flex;align-items:center;gap:8px;justify-content:space-between' }, [
+        el('span', { style: 'font-size:14px', text: 'مدة السكتة قبل ما ينهي كلامك' }),
+        el('span', { style: SM + ';direction:ltr', dir: 'ltr', text: (pauseMs() / 1000).toFixed(1) + ' ثانية' })
+      ]),
+      el('input', {
+        type: 'range', min: '800', max: '3000', step: '200', value: String(pauseMs()),
+        style: 'width:100%', 'aria-label': 'مدة السكتة',
+        oninput: function (ev) { setPrefs({ pauseMs: Number(ev.target.value) || DEF_PAUSE }); }
+      })
+    ];
+    getPhrases().forEach(function (ph, idx) {
+      body.push(el('div', { style: 'display:flex;align-items:center;gap:8px;justify-content:space-between' }, [
+        el('span', { style: 'font-weight:700;font-size:15px', text: '«' + ph.label + '»' }),
+        el('button', {
+          style: BTN + ';min-height:40px;padding:0 12px;font-size:13px' + (ph.on ? '' : ';border-color:#64748b;color:#94a3b8'),
+          text: ph.on ? 'مفعّلة' : 'مقفولة',
+          onclick: function () { var arr = getPhrases(); arr[idx].on = !arr[idx].on; setPhrases(arr); render(); }
+        })
+      ]));
+    });
+    var addInp = el('input', { style: INP, placeholder: 'كلمة تنبيه جديدة (مثال: يا كبير)', maxlength: '30', 'aria-label': 'كلمة تنبيه جديدة' });
+    body.push(addInp);
+    body.push(el('button', {
+      style: BTN, text: 'ضيف الكلمة',
+      onclick: function () {
+        var val = addInp.value.trim();
+        if (val.length < 3) { state.err = 'الكلمة قصيرة. خليها ٣ حروف على الأقل.'; render(); return; }
+        var arr = getPhrases();
+        arr.push({ label: val, on: true, forms: [val] });
+        setPhrases(arr);
+        render();
+      }
+    }));
+    body.push(note('الكلام بيتحول لنص عند جوجل (زي أي مايك في كروم). لو النت قطع، استخدم الكتابة.', SM));
+    return card(body);
+  }
+
+  /* =====================================================================
+     زر عائم + بدء تلقائي
+     ===================================================================== */
+  function fab() {
+    if (document.getElementById('omda-voice-fab')) return;
+    var b = el('button', {
+      id: 'omda-voice-fab', title: 'المساعد',
+      style: 'position:fixed;left:110px;bottom:96px;z-index:2147482000;width:44px;height:44px;' +
+        'border-radius:50%;border:1px solid #2dd4bf;background:rgba(6,26,29,.92);color:#5eead4;font-size:18px;cursor:pointer',
+      text: '🎤', onclick: function () { open(); }
+    });
+    document.body.appendChild(b);
+    if (window.OmdaGate) window.OmdaGate.add(b);
+    paint();
+  }
+
+  function boot() {
+    fab();
+    paint();
+    refreshRows();
+    watchLock();
+    if (prefs().auto) {
+      L.want = true;
+      L.wakeMode = true;
+      setTimeout(function () {
+        if (locked()) { setState('locked'); return; }
+        startRec(true);
+      }, 1200);
+    }
+    /* لو الصفحة رجعت للظاهر، نرجّع السماع لوحده */
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') {
+        gate();
+        if (L.want && !locked()) { setState('starting', ''); setTimeout(function () { if (!L.rec && !locked()) startRec(L.wakeMode); }, 400); }
+      } else if (L.rec) {
+        stopRec();
+        setState('paused', 'السماع وقف — المنصة في الخلفية.');
+      }
+    });
+    window.addEventListener('pagehide', function () { L.want = false; stopRec(); });
+    document.addEventListener('click', function () { setTimeout(gate, 80); }, true);
+  }
+
+  window.OmdaVoice = {
+    open: open, close: close,
+    answer: answerLocal, nameOf: extractName,
+    _setRows: function (r) { state.rows = r || []; state.groups = groupNames(state.rows); },
+    say: handle, findWake: findWake, getWake: getWake,
+    getPhrases: getPhrases, setPhrases: setPhrases,
+    parse: parseCommand, blockFor: blockFor,
+    isWake: function () { return L.state === 'listening' && L.wakeMode; },
+    _test: {
+      emit: emit, scrubPlan: scrubPlan, allowN: allowN, turn: turn,
+      resetTurn: function (t) { turn.text = t || ''; turn.nums = []; },
+      answerLocal: answerLocal, studentAnswer: studentAnswer, readText: readText,
+      popcount: popcount, toObj: toObj, findStudent: findStudent, findByName: findByName,
+      setRows: function (r) { state.rows = r || []; state.groups = groupNames(state.rows); },
+      state: function () { return state; },
+      L: L, startRec: startRec, stopRec: stopRec, commitTurn: commitTurn,
+      setPause: function (ms) { setPrefs({ pauseMs: ms }); },
+      locked: locked, stateLine: stateLine, setWant: function (v) { L.want = !!v; },
+      handleInner: handleInner, prefs: prefs
+    }
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
