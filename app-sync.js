@@ -379,8 +379,57 @@
     return renderHome(c);
   }
 
+  /* جهاز المساعد: يدخل بكود الدعوة بس، من غير ما يعرف حاجة عن Apps Script */
+  function renderJoin() {
+    root.innerHTML = '';
+    root.appendChild(head('ربط الجهاز بالخزنة'));
+    root.appendChild(note('الصق هنا الرسالة اللي وصلك من جهاز صاحب المنصة — فيها الرابط والكود مع بعض.'));
+    var ta = el('textarea', { style: INP + ';min-height:84px;font-size:13px;direction:rtl;text-align:right', placeholder: 'الصق الدعوة هنا' });
+    root.appendChild(ta);
+    var codeIn = el('input', { style: INP + ';text-align:center;letter-spacing:4px', placeholder: 'أو اكتب الكود لوحده' });
+    root.appendChild(codeIn);
+    var out = el('div');
+    root.appendChild(out);
+    root.appendChild(el('button', {
+      style: BTN, text: 'ربط الجهاز',
+      onclick: function () {
+        var text = String(ta.value || '');
+        var mm = text.match(/https:\/\/script\.google\.com\/[^\s"'<>]+/i);
+        var url = mm ? mm[0] : '';
+        var code = String(codeIn.value || '').trim().toUpperCase();
+        if (!code) {
+          var mc = text.match(/\b[A-Za-z0-9]{6,8}\b/g);
+          if (mc && mc.length) code = String(mc[mc.length - 1]).toUpperCase();
+        }
+        out.innerHTML = '';
+        if (!url) { out.appendChild(msg('مفيش رابط في الرسالة. اطلب من صاحب المنصة يبعتلك الدعوة تاني من شاشة المزامنة عنده.', false)); return; }
+        if (!code) { out.appendChild(msg('مفيش كود في الرسالة. اكتب الكود اللي في آخرها في الخانة التانية.', false)); return; }
+        out.appendChild(note('بجرّب الرابط…'));
+        testUrl(url).then(function () {
+          out.innerHTML = ''; out.appendChild(note('بدخل بالكود…'));
+          return joinVault(url, code, 'جهاز مساعد');
+        }).then(function () {
+          out.innerHTML = ''; out.appendChild(msg('تم. الجهاز ده بقى مربوط، وهيشوف الطلبة ويسجل حضور وواجب ودرجات ومدفوعات.', true));
+          setTimeout(function () { render(); }, 900);
+        }).catch(function (e) {
+          out.innerHTML = '';
+          var m3 = { invite_required: 'الكود مطلوب.', invite_invalid: 'الكود مش صح أو مستعمل.', invite_expired: 'الكود قديم — هات كود جديد من جهاز صاحب المنصة.' };
+          out.appendChild(msg(m3[e.message] || ('مقدرتش أربط الجهاز (' + e.message + ').'), false));
+        });
+      }
+    }));
+    root.appendChild(el('button', { style: BTN2, text: 'رجوع', onclick: function () { render(); } }));
+  }
+
   function renderSetup() {
     root.appendChild(head('مزامنة الأجهزة'));
+    /* ده اللي المساعد بيدوس عليه: كود الدعوة بس، من غير خطوات السيرفر */
+    root.appendChild(el('button', {
+      style: BTN2 + ';margin-bottom:12px',
+      text: 'عندي كود دعوة — أربط الجهاز ده',
+      onclick: function () { renderJoin(); }
+    }));
+    root.appendChild(note('لو جهازك جديد ومحمد بعتلك دعوة، دوس الزرار ده والصق الرسالة. مش محتاج تعمل سيرفر ولا تعرف حاجة عن Apps Script.'));
     var c = cfg() || {};
     root.appendChild(note('الخطوة ١ من ٣: الرابط'));
     root.appendChild(note('مش محتاج شيت ولا تطبيق Sheets. افتح script.google.com من كروم، اعمل مشروع جديد، الصق الكود اللي هتنسخه من الزرار اللي تحت، احفظه، وانشره كـ Web app. وبعدها الصق اللينك هنا.'));
@@ -516,7 +565,18 @@
           if (!r.ok) { out.appendChild(msg('الكود بيتعمل من جهاز محمد الأساسي بس.', false)); return; }
           out.appendChild(note('كود الدخول:'));
           out.appendChild(el('div', { style: 'font-size:34px;font-weight:800;letter-spacing:8px;text-align:center;color:#5eead4', text: r.code }));
-          out.appendChild(note('الكود صالح ' + (r.minutes || 30) + ' دقيقة ولمرة واحدة. اكتبه على الجهاز الجديد في شاشة «دخول بكود جهاز موجود». متبعتوش في شات.'));
+          out.appendChild(note('الكود صالح ' + (r.minutes || 30) + ' دقيقة ولمرة واحدة.'));
+          var inv = 'دعوة منصة العمدة\nالرابط: ' + String(c.url || '') + '\nالكود: ' + String(r.code || '');
+          var invOut = el('div');
+          out.appendChild(el('button', {
+            style: BTN, text: 'انسخ الدعوة (الرابط + الكود)',
+            onclick: function () {
+              copyText(inv).then(function () { invOut.innerHTML = ''; invOut.appendChild(msg('اتنسخت ✓ — ابعتها للجهاز التاني.', true)); })
+                .catch(function () { invOut.innerHTML = ''; invOut.appendChild(note('مقدرتش أنسخ. اكتبهم بإيدك: ' + inv)); });
+            }
+          }));
+          out.appendChild(invOut);
+          out.appendChild(note('ابعت الرسالة دي للجهاز التاني على واتساب. على تليفونه: ☁ ← «عندي كود دعوة» ← الصق الرسالة ← ربط الجهاز. كده الجهاز بيشوف الطلبة ويسجل زي جهازك، من غير شاشة الأجهزة ولا النسخة الاحتياطية.'));
         }).catch(function (e) { out.innerHTML = ''; out.appendChild(msg('مقدرتش أجيب كود (' + e.message + ').', false)); });
       }
     }));
