@@ -1014,7 +1014,7 @@
 
   /* -------------------------------------------------------- كلمة التنبيه */
   var WAKE_DEFAULTS = [
-    { label: 'يا عمدة', on: true, forms: ['يا عمدة', 'يا عمده', 'يا العمدة', 'يا العمده', 'عمدة', 'عمده', 'يا عمدة المنصة', 'يا عمده المنصه', 'هي عمدة', 'هي عمده', 'هيومده', 'هاي عمده', 'هي أومدا', 'hey omda'] },
+    { label: 'هاي عمدة', on: true, forms: ['هاي عمدة', 'هاي عمده', 'هاى عمدة', 'هاي العمدة', 'يا عمدة', 'يا عمده', 'يا العمدة', 'يا العمده', 'عمدة', 'عمده', 'هي عمدة', 'هي عمده', 'هيومده', 'هي أومدا', 'هاي عمده المنصة', 'يا عمدة المنصة', 'hey omda', 'hi omda'] },
     { label: 'منصة', on: true, forms: ['منصه', 'المنصه', 'منصة', 'المنصة'] }
   ];
   function getPhrases() {
@@ -1049,14 +1049,27 @@
   function findWake(text) {
     var t = norm(text);
     var best = null;
+    function tryOne(re, base) {
+      var m = re.exec(t);
+      var at = m ? m.index : -1;
+      if (!m) {
+        /* مش لازم تكون أول الكلام: بندور كمان في آخر ٦ كلمات */
+        var words = t.split(/\s+/);
+        for (var k = Math.max(0, words.length - 6); k < words.length; k++) {
+          var tail = words.slice(k).join(' ');
+          var m2 = re.exec(tail);
+          if (m2) { m = m2; at = t.indexOf(tail) + m2.index; break; }
+        }
+      }
+      if (!m) return;
+      var end = at + m[0].length;
+      if (!best || m[0].length > best.len) best = { len: m[0].length, end: end };
+    }
     getPhrases().forEach(function (ph) {
       if (!ph.on) return;
       ph.forms.forEach(function (f) {
         var re = formRe(f);
-        if (!re) return;
-        var m = re.exec(t);
-        if (!m) return;
-        if (!best || m[0].length > best.len) best = { len: m[0].length, end: m.index + m[0].length };
+        if (re) tryOne(re, 0);
       });
     });
     if (!best) return null;
@@ -2076,6 +2089,25 @@
   }
 
   function pauseMs() { return prefs().pauseMs; }
+  /* نغمة قصيرة لما كلمة التنبيه تتمسك — بيدري إنه سمع من غير ما يستنى */
+  var _ac = null;
+  function chime(up) {
+    try {
+      if (!_ac) { var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return; _ac = new AC(); }
+      var o = _ac.createOscillator(), g = _ac.createGain();
+      o.type = 'sine';
+      o.frequency.value = up ? 1046 : 784;
+      g.gain.value = 0.05;
+      o.connect(g); g.connect(_ac.destination);
+      var t0 = _ac.currentTime;
+      o.start(t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.12); o.stop(t0 + 0.13);
+    } catch (e) {}
+  }
+  try {
+    window.__omdaVoiceState = function () {
+      return { state: L.state, why: L.why, wakeMode: L.wakeMode, listening: !!L.rec, segment: L.segment, wake: getWake() };
+    };
+  } catch (e) {}
 
   /* المؤشر الصغير — بيبان دايمًا وبيقول الحقيقة */
   function stateLine() {
@@ -2193,6 +2225,11 @@
       L.segment = (full + ' ' + interim).replace(/\s+/g, ' ').trim();
       L.lastAt = Date.now();
       L.noSpeech = 0;
+      /* كلمة التنبيه بتتمسك من الكلام المؤقت على طول — مش بنستنى سكتة */
+      if (L.wakeMode) {
+        var hitNow = findWake(L.segment);
+        if (hitNow) { L.wakeMode = false; L.wakeAt = Date.now(); chime(true); }
+      }
       if (L.weakNote) L.weakNote = '';
       /* الرسم مش مع كل كلمة: مرتين في الثانية بالكتير */
       var now = Date.now();
@@ -2272,10 +2309,17 @@
   }
 
   function commitTurn() {
+    var wasWake = L.wakeMode;
+    L.wakeMode = true;
     clearQuiet();
     var text = String(L.segment || '').trim();
     if (!text) { scheduleRestart(250); return; }
-    if (L.wakeMode) {
+    if (!wasWake) {
+      /* اتكلم بعد ما نادى علينا: بنشيل كلمة التنبيه لو لسه في النص */
+      var hit0 = findWake(text);
+      if (hit0) text = String(hit0.after || '').trim();
+      if (!text) { L.segment = ''; scheduleRestart(300); return; }
+    } else {
       var hit = findWake(text);
       if (!hit) { L.segment = ''; scheduleRestart(250); return; }      /* كلام مش موجه لينا */
       text = String(hit.after || '').trim();
