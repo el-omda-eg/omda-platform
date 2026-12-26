@@ -1619,10 +1619,28 @@
     var radios = document.querySelectorAll('input[name="grade-import"]');
     var idx = Number(grade) - 1;
     if (radios[idx]) { radios[idx].click(); await wait(350); }
-    var ta = document.querySelector('textarea[aria-label="جدول الطلبة"]');
+    var ta = document.querySelector('textarea[aria-label="جدول الطلبة"]') || document.querySelector('textarea');
     if (!ta) return { ok: false, why: 'مش لاقي خانة الجدول' };
-    setVal(ta, block); await wait(400);
-    return { ok: true };
+    var before = countNow();
+    setVal(ta, block); await wait(500);
+    /* زرار التأكيد بيبان بعد ما الصف يتختار — بنختاره لو لسه */
+    var okBtn = btnByContains('تأكيد');
+    if (!okBtn) {
+      var rr = document.querySelectorAll('input[name="grade-import"]');
+      if (rr[Number(grade) - 1]) { rr[Number(grade) - 1].click(); await wait(450); }
+      okBtn = btnByContains('تأكيد');
+    }
+    if (!okBtn) return { ok: false, why: 'مش لاقي زرار التأكيد في شاشة الاستيراد' };
+    okBtn.click(); await wait(1400);
+    var after = countNow();
+    if (after > before) return { ok: true, added: after - before, checked: true };
+    if (after === before) return { ok: false, why: 'دوست التأكيد بس عدد الطلبة ما زادش — يمكن السطر مرفوض' };
+    return { ok: true, added: Math.max(0, after - before) };
+  }
+
+  function countNow() {
+    try { if (window.__omdaCount) return Number(window.__omdaCount()) || 0; } catch (e) {}
+    return (list() || []).length;
   }
 
   async function fillBulk(grade, group, block) {
@@ -1973,11 +1991,23 @@
     render();
   }
 
+  /* ترتيب الاستيراد اللي المنصة بتقراه بالحرف:
+     رقم الكشف | اسم الطالب | رقم الطالب | رقم ولي الأمر | اسم المجموعة | ميعاد المجموعة
+     بنكتب الستة كلهم وبتاب بينهم، عشان ولا عمود يزحف مكان التاني. */
+  var GROUP_TIME = /\s*(\d{1,2}(?::\d{2})?\s*(?:ص|م|صباحاً|مساءً|am|pm)?)\s*$/i;
+  function groupParts(g) {
+    var name = String(g || '').trim();
+    var time = '';
+    var m = GROUP_TIME.exec(name);
+    if (m && /\d/.test(m[1])) { time = m[1].trim(); name = name.slice(0, m.index).trim(); }
+    return { name: name, time: time };
+  }
   function blockFor(c) {
     if (c.kind === 'add') {
-      var f = [c.code || '', c.name || '', c.phone || '', c.parent || '', c.group || ''];
-      while (f.length && !f[f.length - 1]) f.pop();
-      return f.join('، ');
+      var gp = groupParts(c.group);
+      var cols = [c.code || '', c.name || '', c.phone || '', c.parent || '', gp.name, gp.time];
+      while (cols.length > 2 && !cols[cols.length - 1]) cols.pop();
+      return cols.join('\t');
     }
     var lines = [];
     if (c.group && !/[-\u2013\u2014\/]/.test(c.group)) lines.push('مجموعة ' + c.group);
@@ -2005,6 +2035,12 @@
   }
   function apply(c) {
     if (c.kind === 'att' || c.kind === 'pay') { applyMark(c); return; }
+    if (c.kind === 'add' && !String(c.code || '').trim()) {
+      state.applyMsg = el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+        note('محتاج رقم الكشف عشان أضيفه — قوله وأنا أضيفه على طول.', false));
+      render();
+      return;
+    }
     var block = blockFor(c);
     var grade = c.grade || gradeFor(c) || '';
     var run = c.kind === 'add' ? fillImport(grade, block) : fillBulk(grade, c.group, block);
@@ -2012,7 +2048,15 @@
     render();
     run.then(function (r) {
       if (!r || !r.ok) {
-        state.applyMsg = msg((r && r.why) || 'مقدرتش أفتح الشاشة. انسخ والصق بإيدك.', false);
+        var why = (r && r.why) || 'مش عارف أكمل.';
+        state.applyMsg = el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+          note('مقدرتش: ' + why, false),
+          el('button', { style: BTN, text: 'جرب تاني', onclick: function () { try { apply(c); } catch (e) {} } })
+        );
+        speak('مقدرتش');
+      } else if (r.added) {
+        state.applyMsg = msg('تم — اتضاف ' + allowN(r.added) + '.', true);
+        speak('تمام');
       } else {
         state.applyMsg = msg('اتفتحت الشاشة وفيها البيانات — راجعها ودوس زرار التأكيد بتاعها.', true);
         speak('تمام');
