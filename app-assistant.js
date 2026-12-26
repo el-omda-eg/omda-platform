@@ -1,7 +1,7 @@
 
 /* =====================================================================
-   المساعد الذكي — يقرا صورة كشف الطلبة أو كشف الدرجات ويرجّعها جاهزة
-   للصق في «استيراد طلبة» أو «دفعة واحدة».
+   المساعد الذكي — يقرا صورة كشف الطلبة أو كشف الدرجات وبيسجّلها بنفسه
+   في شاشات المنصة (استيراد طلبة / دفعة واحدة). مفيش لصق ولا جدول يتسلّم.
    ---------------------------------------------------------------------
    المفتاح مش هنا: بيتحفظ في خصائص سيرفر Apps Script بتاع محمد،
    والصفحة بتكلم السيرفر وهو اللي بيكلم جوجل.
@@ -453,7 +453,7 @@
     var info = state.info || {};
     var body = [];
 
-    body.push(note('صوّر الكشف بخط واضح، والمساعد يرجّعلك الجدول جاهز للصق.'));
+    body.push(note('صوّر الكشف بخط واضح، والمساعد يضيف الطلبة في المنصة بنفسه — مفيش لصق.'));
     body.push(el('div', { style: 'display:flex;gap:8px' }, [
       el('button', {
         style: (state.mode === 'students' ? BTN2 : BTN) + ';flex:1',
@@ -634,23 +634,9 @@
     } else if (!a.ok) {
       root.appendChild(card([
         msg('مقدرتش أسجّل لوحده: ' + (a.why || 'مشكلة في الشاشة'), false),
-        note('الجدول جاهز تحت — افتح ' + (r.mode === 'students' ? '«استيراد طلبة»' : '«دفعة واحدة»') + ' والصقه.', SM)
+        note('مش هسيب لك جدول تلزقه — دوس «جرب تاني» وأنا أعيد التسجيل بنفسي.', SM),
+        el('button', { style: BTN, text: 'جرب تاني', onclick: function () { applyResult(state.result); } })
       ]));
-      if (r.ok && r.ok.length) {
-        var ta0 = el('textarea', {
-          readonly: 'readonly', rows: String(Math.min(12, Math.max(4, r.ok.length + 1))),
-          style: INP + ';min-height:110px;font-size:13px;line-height:1.6;direction:rtl;text-align:right;padding:10px;font-family:monospace'
-        });
-        ta0.value = r.block;
-        var out0 = el('div');
-        root.appendChild(card([ta0, el('button', {
-          style: BTN2, text: 'انسخ الجدول',
-          onclick: function () {
-            copyText(r.block).then(function () { out0.innerHTML = ''; out0.appendChild(msg('اتنسخ ✓', true)); })
-              .catch(function () { ta0.select(); out0.innerHTML = ''; out0.appendChild(msg('مقدرتش أنسخ لوحده.', false)); });
-          }
-        }), out0]));
-      }
     } else {
       var line = shortLine(r, a);
       root.appendChild(card([
@@ -2064,7 +2050,7 @@
       render();
       resumeQueue();
     }).catch(function (e) {
-      state.applyMsg = msg('حصلت مشكلة (' + (e && e.message) + '). انسخ والصق بإيدك.', false);
+      state.applyMsg = msg('حصلت مشكلة (' + (e && e.message) + '). دوس «جرب تاني».', false);
       render();
     });
   }
