@@ -45,22 +45,33 @@
     return Promise.resolve(out);
   }
   /* أرقام الطلبة اللي على السيرفر — عشان المسح يوصلهم حتى لو مش على الجهاز */
-  function serverSids() {
+  function serverInfo() {
     try {
       if (window.OmdaSync && window.OmdaSync.serverRows) {
         return Promise.resolve(window.OmdaSync.serverRows()).then(function (rows) {
-          return (rows || []).map(function (r) { return String((r && r.sid) || ''); }).filter(Boolean);
-        }).catch(function () { return []; });
+          rows = rows || [];
+          var names = [];
+          rows.forEach(function (r) {
+            if (!r || r.del) return;
+            try { var a = JSON.parse(r.json); var nm = String((a && a[1]) || '').trim(); if (nm) names.push(nm); } catch (e) {}
+          });
+          return {
+            sids: rows.map(function (r) { return String((r && r.sid) || ''); }).filter(Boolean),
+            names: names
+          };
+        }).catch(function () { return { sids: [], names: [] }; });
       }
     } catch (e) {}
-    return Promise.resolve([]);
+    return Promise.resolve({ sids: [], names: [] });
   }
+  function serverSids() { return serverInfo().then(function (i) { return i.sids; }); }
 
   /* بنشيل كل الطلبة من الطابور (مفيش put ليهم تاني) وبنحط بدالهم حذف،
      وبنمسح النسخ المتعارضة اللي بتخصهم. كده مفيش نسخة قديمة ترجعهم. */
-  function wipeEverywhere() {
+  function wipeEverywhere(knownServerSids) {
     try { localStorage.setItem('omda-wipe-pending.v1', new Date().toISOString()); } catch (e) {}
-    return Promise.all([localSids(), serverSids()]).then(function (both) {
+    var srv = (knownServerSids && knownServerSids.length) ? Promise.resolve(knownServerSids) : serverSids();
+    return Promise.all([localSids(), srv]).then(function (both) {
       var sids = both[0].concat(both[1]).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
       var set = {};
       sids.forEach(function (id) { set[id] = true; });
@@ -87,24 +98,33 @@
 
   function ask() {
     var n = count();
-    var line = (n === null || n === 0)
-      ? 'مفيش طلبة على الجهاز دلوقتي أصلاً.'
-      : 'هتمسح ' + arCount(n) + ' من الجهاز ده، ومعاهم كل الحضور والواجبات والدرجات والمدفوعات بتاعتهم.';
+    var m0 = modal('<div style="font-size:15px;font-weight:700">بقرا طلبة السيرفر…</div>');
+    return serverInfo().then(function (srv) {
+      var sn = (srv.names || []).length;
+      var shown = (srv.names || []).slice(0, 5).join('، ');
+      var srvLine = sn
+        ? ('على السيرفر: ' + arCount(sn) + ' — ' + shown + (sn > 5 ? ' وغيرهم' : '') + '.')
+        : 'السيرفر فاضي من الطلبة.';
+      var line = (n === null || n === 0)
+        ? ('مفيش طلبة على الجهاز دلوقتي. ' + srvLine)
+        : ('هتمسح ' + arCount(n) + ' من الجهاز ده، ومعاهم كل الحضور والواجبات والدرجات والمدفوعات بتاعتهم. ' + srvLine);
+      var can = (n > 0) || sn > 0;
+    m0.wrap.remove();
     var m = modal(
       '<div style="font-size:17px;font-weight:800;margin-bottom:8px">متأكد إنك عايز تمسح كل الطلبة؟</div>' +
       '<div style="font-size:14px;color:#ffd9d9;background:#3a1414;border:1px solid #7a1f1f;border-radius:10px;padding:10px;margin-bottom:10px">' + line + '</div>' +
       '<div style="font-size:13px;color:#9fc4bf;margin-bottom:14px">المسح بيتسجل على السيرفر كمان مع أول مزامنة، ومش بيرجع إلا من نسخة احتياطية. المجموعات والإعدادات وكود القفل مش هيتغيروا.</div>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end">' +
       '<button type="button" id="omda-wipe-no" style="background:transparent;color:#9fc4bf;border:1px solid #14524d;border-radius:10px;padding:10px 14px;font:inherit;font-weight:700">إلغاء</button>' +
-      '<button type="button" id="omda-wipe-yes" style="background:#7a1f1f;color:#fff;border:0;border-radius:10px;padding:10px 16px;font:inherit;font-weight:800"' + ((n === 0) ? ' disabled' : '') + '>أيوة، امسح الكل</button>' +
+      '<button type="button" id="omda-wipe-yes" style="background:#7a1f1f;color:#fff;border:0;border-radius:10px;padding:10px 16px;font:inherit;font-weight:800"' + (can ? '' : ' disabled') + '>أيوة، امسح الكل</button>' +
       '</div>');
     m.card.querySelector('#omda-wipe-no').onclick = function () { m.wrap.remove(); };
     var yes = m.card.querySelector('#omda-wipe-yes');
-    if (n === 0) { yes.style.opacity = '.5'; return; }
+    if (!can) { yes.style.opacity = '.5'; return; }
     yes.onclick = function () {
       yes.disabled = true;
       yes.textContent = 'بامسح…';
-      Promise.resolve(wipeEverywhere()).then(function () {
+      Promise.resolve(wipeEverywhere(srv.sids)).then(function () {
         try { window.__omdaWipeAll(); } catch (e) {}
       }).catch(function () {
         try { window.__omdaWipeAll(); } catch (e) {}
@@ -118,6 +138,7 @@
         if (ok) ok.onclick = function () { m.wrap.remove(); };
       }, 700);
     };
+    });
   }
 
   function build() {
