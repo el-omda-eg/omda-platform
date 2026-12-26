@@ -5,10 +5,18 @@
 var BUILD = 'dev';
 try { BUILD = new URL(self.location.href).searchParams.get('v') || 'dev'; } catch (e) {}
 var CACHE = 'omda-pwa-' + BUILD;
+var V = '?v=' + BUILD;
 var CORE = [
   './',
   './index.html',
   './manifest.json',
+  './styles.css' + V,
+  './app-00.js' + V,
+  './app-react.js' + V,
+  './app-core.js' + V,
+  './app-sync.js' + V,
+  './app-assistant.js' + V,
+  './app-extras.js' + V,
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
