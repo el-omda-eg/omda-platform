@@ -1,6 +1,6 @@
 (function(){
 if(!("serviceWorker" in navigator))return;
-var BUILD="2026-12-26T14-25Z";
+var BUILD="2026-12-26T14-45Z";
 var had=!!navigator.serviceWorker.controller,once=false;
 navigator.serviceWorker.addEventListener("controllerchange",function(){
   if(once||!had)return;
@@ -250,7 +250,7 @@ window.addEventListener("load",function(){
 ;
 
 (function(){
-  var BUILD="2026-12-26T14-25Z";
+  var BUILD="2026-12-26T14-45Z";
   var pill=null;
   function showPill(build){
     var label = (typeof build === "string" && build.indexOf("—") >= 0) ? build : "في تحديث جديد للمنصة — دوس هنا";
@@ -259,16 +259,51 @@ window.addEventListener("load",function(){
     pill.setAttribute("dir","rtl");
     pill.style.cssText="position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483000;background:#0e6b5f;color:#eaf7f4;border:1px solid #14897a;border-radius:14px;padding:10px 14px;font:inherit;font-size:15px;font-weight:700;text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.35);cursor:pointer";
     pill.textContent=label;
-    pill.onclick=function(){ try{ pill.textContent="بحدّث…"; }catch(e){} location.reload(); };
+    pill.onclick=function(){ try{ pill.textContent="بحدّث…"; }catch(e){} hardReload(); };
     document.body.appendChild(pill);
   }
   try{ window.omdaUpdateNotice = showPill; }catch(e){}
+  try{ window.__omdaBuild = BUILD; document.documentElement.setAttribute("data-build", BUILD); }catch(e){}
+
+  /* تحديث حقيقي: بنمسح الكاش وبنشيل الـservice worker القديم قبل ما نعيد التحميل،
+     وبعدها بنفتح الصفحة ببارامتر جديد عشان السيرفر والكاش ميرجعوش النسخة القديمة. */
+  var reloading=false;
+  function hardReload(){
+    if(reloading) return;
+    reloading=true;
+    var go=function(){
+      try{
+        var u=new URL(location.href);
+        u.searchParams.set("b",BUILD);
+        u.searchParams.set("t",String(Date.now()));
+        location.replace(u.toString());
+      }catch(e){ try{ location.reload(); }catch(e2){} }
+    };
+    var jobs=[];
+    try{ if(window.caches&&caches.keys) jobs.push(caches.keys().then(function(ks){ return Promise.all(ks.map(function(k){ return caches.delete(k); })); })); }catch(e){}
+    try{ if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations) jobs.push(navigator.serviceWorker.getRegistrations().then(function(rs){ return Promise.all(rs.map(function(r){ return r.unregister(); })); })); }catch(e){}
+    var timer=setTimeout(go,1800);
+    if(!jobs.length){ clearTimeout(timer); go(); return; }
+    Promise.all(jobs).then(function(){ clearTimeout(timer); go(); }, function(){ clearTimeout(timer); go(); });
+  }
+  try{ window.omdaHardReload = hardReload; }catch(e){}
+
+  /* لو دُس مرة وفاضل نفس النسخة القديمة، بنقولها بصراحة بدل ما الشاشة ترمش */
+  function staleNote(serverBuild){
+    var key="omda-update-tries";
+    var n=0;
+    try{ n=Number(sessionStorage.getItem(key)||0)||0; }catch(e){}
+    try{ sessionStorage.setItem(key,String(n+1)); }catch(e){}
+    if(n<1) return;
+    showPill("النسخة اللي مفتوحة أقدم من اللي على السيرفر (" + String(serverBuild||"") + "). اضغط هنا: هيمسح الكاش ويعيد التحميل. لو فضلت كده، اقفل التطبيق من الخلفية وافتحه تاني.");
+  }
   function check(){
     try{
       fetch("./version.json?ts="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){
-        if(!j||!j.build||j.build===BUILD)return;
-        /* مش بنعمل ريفريش لوحده ابداً — بنقول له وانتي اللي تدوس */
+        if(!j||!j.build||j.build===BUILD){ try{ sessionStorage.removeItem("omda-update-tries"); }catch(e){} return; }
+        /* مش بنعمل ريفريش لوحده ابداً — بنقول له وهو اللي يدوس */
         showPill(j.build);
+        staleNote(j.build);
       }).catch(function(){});
     }catch(e){}
   }
