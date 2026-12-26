@@ -739,7 +739,19 @@
   window.OmdaSync = {
     syncNow: syncOnce, cfg: cfg, createVault: createVault, joinVault: joinVault,
     makeInvite: makeInvite, listDevices: listDevices, revokeDevice: revokeDevice,
-    open: open, readRows: readRows, writeRows: writeRows, serverRows: function () { return h1(); }
+    open: open, readRows: readRows, writeRows: writeRows,
+    /* كل صفوف السيرفر الحقيقية (مش عدد): بنسأل السيرفر من الأول (since=0)
+       عشان المسح يعرف يمسح طلبة موجودين على السيرفر ومش على الجهاز. */
+    serverRows: function () {
+      var c = cfg();
+      if (!c || !c.deviceId || !c.key) return Promise.resolve([]);
+      return authed({ action: 'sync', since: 0, local: [] }).then(function (res) {
+        if (!res || !res.ok) return [];
+        return (res.pull || []).map(function (r) {
+          return { sid: String(r.sid || ''), json: r.json, t: r.t, del: r.del || '' };
+        }).filter(function (r) { return !!r.sid; });
+      }).catch(function () { return []; });
+    }
   };
 
   function boot() {
