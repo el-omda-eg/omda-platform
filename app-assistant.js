@@ -2190,7 +2190,9 @@
   function armQuiet() {
     clearQuiet();
     if (!L.segment) return;
-    L.quiet = setTimeout(function () { L.quiet = 0; commitTurn(); }, pauseMs());
+    /* في وضع الأمر (بعد ما نادى علينا) بنستنى أقل — هو أصلاً بيتكلم */
+    var waitMs = L.wakeMode ? pauseMs() : Math.min(pauseMs(), 700);
+    L.quiet = setTimeout(function () { L.quiet = 0; commitTurn(); }, waitMs);
   }
 
   function startRec(wakeMode) {
