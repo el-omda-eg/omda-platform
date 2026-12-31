@@ -11,7 +11,7 @@
   var cc = { default: (libExports && libExports.default) ? libExports.default : libExports };
   var Wl = "OMDA:";
   var so = so=e=>Wl+[String(e.sid||"").trim(),String(e.code||e.roll||"").trim(),String(e.grade||"").trim(),String(e.name||"").trim(),String(e.group||"").trim()].join("|");
-  function lo(e,x=3){try{let t=(0,cc.default)(0,"L");try{cc.default.stringToBytes=cc.default.stringToBytesFuncs["UTF-8"]}catch{}return t.addData(String(e||"")),t.make(),t.createSvgTag({cellSize:x,margin:1,scalable:!0})}catch{return""}}
+  function lo(e,x=3){try{let t=(0,cc.default)(0,"Q");try{cc.default.stringToBytes=cc.default.stringToBytesFuncs["UTF-8"]}catch{}return t.addData(String(e||"")),t.make(),t.createSvgTag({cellSize:x,margin:4,scalable:!0})}catch{return""}}
   function v1(e){return new Promise(x=>{try{let t=new Image;t.onload=()=>x(t),t.onerror=()=>x(null),t.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(e)}catch{x(null)}})}
   var xx = 900, Bc = 520;
   var OMDA_SEAL = (window.OMDA_SEAL || "data:image/svg+xml;base64,");
