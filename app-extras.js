@@ -251,7 +251,11 @@
             pushSent = sent || 0;
             /* الشاشة تتنضف بس بعد ما السيرفر يستلم الحذف: التنضيف بيكتب [] على
                الجهاز، ولو حصل قبل الرفع كانت العلامات بتضيع زي ما حصل. */
-            if (pushSent > 0) { try { window.__omdaWipeAll(); } catch (e) {} }
+            if (pushSent > 0) {
+              /* بنمسح المخزنين مع بعض: مفيش نسخة قديمة تفضل على الجهاز تعدّ ١٥٠ */
+              try { if (window.OmdaSync && window.OmdaSync.clearAllStores) window.OmdaSync.clearAllStores(); } catch (e2) {}
+              try { window.__omdaWipeAll(); } catch (e) {}
+            }
             try { if (window.OmdaSync && window.OmdaSync.syncNow) window.OmdaSync.syncNow(); } catch (e) {}
           });
         });

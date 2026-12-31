@@ -213,6 +213,24 @@
     });
   }
 
+  /* بيمسح المخزنين مع بعض: المخزن الجديد (OmdaStore) والملفات القديمة.
+     بعد مسح شامل أو تنضيف من السيرفر، مفيش نسخة قديمة تفضل وتغلّط عدّاد
+     أو ترجّع طلبة اتمسحوا. */
+  function clearAllStores() {
+    var jobs = [];
+    try { if (window.OmdaStore && window.OmdaStore.saveAll) jobs.push(Promise.resolve(window.OmdaStore.saveAll([])).catch(function () { return false; })); } catch (e0) {}
+    try {
+      jobs.push(packChunks([]).then(function (chunks) {
+        if (!chunks) return false;
+        for (var i = 0; i < CHUNK.length; i++) {
+          try { localStorage.setItem(CHUNK[i], JSON.stringify(chunks[i] || '')); } catch (e) { return false; }
+        }
+        return true;
+      }).catch(function () { return false; }));
+    } catch (e1) {}
+    return Promise.all(jobs).then(function () { return true; });
+  }
+
   /* -------------------------------------------------------------- transport */
   function cfg() { return lsGet(CFG_KEY, null); }
   function saveCfg(c) { lsSet(CFG_KEY, c); }
@@ -396,7 +414,10 @@
            مش موجودة على السيرفر، فبتتشال من الجهاز من غير أي زرار. مش بنعمل
            كده لو فيه أي تغيير محلي مستني يترفع — شغل الأوفلاين مبيتضيعش. */
         var pruned = 0;
-        var canPrune = !!res.pruneAll && (Number(c.since || 0) > 0 || !!c.lastSync);
+        /* البوابة الحالية بترجّع serverRows أصلًا، فالتنضيف بيشتغل من غير أي تحديث
+           للسيرفر. pruneAll بييجي من البوابة الجديدة لما تتنشر. */
+        var serverEmpty = !!res.pruneAll || Number(res.serverRows) === 0;
+        var canPrune = serverEmpty && (Number(c.since || 0) > 0 || !!c.lastSync);
         if (canPrune && merged.length) {
           /* السيرفر فاضي تمامًا: الصفوف دي مش موجودة عليه، فبتتشال من الجهاز.
              بنمنع الدفع كمان، وإلا كنا رفعناها ورجّعناها للسيرفر تاني. */
@@ -452,6 +473,7 @@
           } catch (e) {}
           return writeRows(merged).then(function (ok) {
             out.written = ok;
+            if (pruned) { try { clearAllStores(); } catch (e2) {} }
             /* ريفريش بس لما حاجة نزلت من السيرفر. لو إحنا اللي رفعنا بس،
                الصفحة عندها البيانات أصلاً والريفريش بيضيّع ثانية أو اتنين. */
             if (ok && (out.pulled > 0 || out.pruned)) out.reload = true;
@@ -1180,6 +1202,7 @@
     open: open, joinPw: renderJoinPw, readRows: readRows, writeRows: writeRows,
     /* كل صفوف السيرفر الحقيقية (مش عدد): بنسأل السيرفر من الأول (since=0)
        عشان المسح يعرف يمسح طلبة موجودين على السيرفر ومش على الجهاز. */
+    clearAllStores: clearAllStores,
     serverRows: function () {
       var c = cfg();
       if (!c || !c.deviceId || !c.key) return Promise.resolve([]);
