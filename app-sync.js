@@ -1270,3 +1270,49 @@
   else boot();
 })();
 
+/* =====================================================================
+   كل تغيير على الجهاز بيتبعت على طول
+   ---------------------------------------------------------------------
+   الحفظ المحلي فوري زي ما هو، وبعد ما يخلص بنطلب مزامنة فورًا (مش
+   بنستنى التايمر). لو النت واقع أو الطلب فشل، التايمر العادي (٦٠ ثانية)
+   وبوابة الاتصال بيرجعوا يبعتوا لوحدهم. مفيش حاجة بتستنى الشبكة.
+   ===================================================================== */
+(function () {
+  'use strict';
+  var t = 0, running = 0;
+  function go() {
+    var S = window.OmdaSync;
+    if (!S || !S.syncNow) return;
+    if (running) { if (t) clearTimeout(t); t = setTimeout(go, 1500); return; }
+    running = 1;
+    try {
+      var p = S.syncNow();
+      if (p && p.then) p.then(function () { running = 0; }, function () { running = 0; });
+      else running = 0;
+    } catch (e) { running = 0; }
+  }
+  function soon() {
+    if (running) return;              /* الكتابة اللي جوه المزامنة نفسها مش بتعمل مزامنة تانية */
+    if (t) clearTimeout(t);
+    t = setTimeout(go, 700);
+  }
+  function wrap(obj, key) {
+    if (!obj || typeof obj[key] !== 'function') return;
+    var f = obj[key];
+    obj[key] = function () {
+      var out = f.apply(obj, arguments);
+      try {
+        if (out && out.then) out.then(function (r) { if (!r || r.ok !== false) soon(); }, function () {});
+        else soon();
+      } catch (e) {}
+      return out;
+    };
+  }
+  function install() {
+    wrap(window.OmdaStore, 'saveAll');
+    wrap(window.OmdaStore, 'saveStudents');
+    wrap(window.OmdaSync, 'writeRows');
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install);
+  else install();
+})();
