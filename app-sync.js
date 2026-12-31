@@ -353,6 +353,24 @@
           var s = serverRows[sid];
           var localT = ts[sid + ':t'] || 0;
           if (s.t < localT && index[sid] !== undefined) return; /* نسختنا أحدث، هترفع */
+          /* صف عليه علامة حذف على السيرفر: الطالب ده مش موجود. بنحط العلامة على
+             نسختنا المحلية (بدل ما نسيبها حيّة) عشان تختفي من الشاشة والعدد.
+             صف الحذف نفسه json فاضي مش مصفوفة، وده اللي كان بيرجّع الطالب حيّ. */
+          if (s.del) {
+            if (index[sid] !== undefined) {
+              var lr = merged[index[sid]];
+              if (Array.isArray(lr)) {
+                var cp = lr.slice();
+                cp[23] = s.del;
+                merged[index[sid]] = cp;
+                byId[sid] = cp;
+                changed = true;
+                ts[sid + ':t'] = s.t;
+                pulled++;
+              }
+            }
+            return;
+          }
           var row;
           try { row = JSON.parse(s.json); } catch (e) { return; }
           if (!Array.isArray(row)) return;
