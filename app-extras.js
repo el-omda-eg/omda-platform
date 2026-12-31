@@ -119,11 +119,18 @@
      غير ما تحط عليهم علامة حذف، فالسيرفر ماكانش بيوصله حاجة. */
   function markLocalDeleted() {
     var day = new Date().toISOString().slice(0, 10);
-    var st = window.OmdaStore;
-    if (!st || !st.load || !st.saveStudents) return Promise.resolve({ ids: [], why: 'no-store' });
-    return st.load().then(function (cur) {
-      var rows = (cur && cur.rows) || [];
-      if (!rows.length) return { ids: [], why: 'empty-store' };
+    var S = window.OmdaSync, st = window.OmdaStore;
+    /* بنقرا بنفس القارئ اللي المزامنة بتقرا بيه (readRows)، مش بمخزن ممكن
+       يكون مش شايف الطلبة اللي على الجهاز — ده كان بيخلي المسح ياخد صفر أرقام. */
+    var readP = null;
+    try {
+      if (S && S.readRows) readP = S.readRows();
+      else if (st && st.load) readP = st.load().then(function (r) { return (r && r.rows) || []; });
+    } catch (e0) { readP = null; }
+    if (!readP) return Promise.resolve({ ids: [], why: 'no-store' });
+    return Promise.resolve(readP).then(function (rows) {
+      rows = rows || [];
+      if (!rows.length) return { ids: [], why: 'empty-read' };
       var ids = [];
       var next = rows.map(function (r) {
         if (!Array.isArray(r)) return r;
@@ -132,10 +139,13 @@
         copy[23] = copy[23] || day;
         return copy;
       });
-      return st.saveStudents(next).then(function (res) {
-        return { ids: ids.filter(Boolean), why: (res && res.ok === false) ? 'save-failed' : 'ok' };
+      var w = null;
+      try { w = (S && S.writeRows) ? S.writeRows(next) : st.saveStudents(next); } catch (e1) { w = null; }
+      if (!w) return { ids: [], why: 'write-failed' };
+      return Promise.resolve(w).then(function (ok) {
+        return { ids: ids.filter(Boolean), why: ok ? 'ok' : 'write-failed' };
       });
-    }).catch(function () { return { ids: [], why: 'load-failed' }; });
+    }).catch(function () { return { ids: [], why: 'read-failed' }; });
   }
 
   /* الحذف لازم يوصل السيرفر بنفس النداء: الطابور لوحده مش بيتبعت من المحرك الحالي،
@@ -181,6 +191,18 @@
       }
     } catch (e) {}
     return Promise.resolve(-1);
+  }
+
+  /* كام طالب حي على الجهاز فعلًا (من غير المحذوفين) — بنقرا بنفس قارئ المزامنة */
+  function liveLocal() {
+    try {
+      if (window.OmdaSync && window.OmdaSync.readRows) {
+        return window.OmdaSync.readRows().then(function (rows) {
+          return (rows || []).filter(function (r) { return Array.isArray(r) && String(r[23] || '') === ''; }).length;
+        }).catch(function () { return -1; });
+      }
+    } catch (e) {}
+    return Promise.resolve(count());
   }
 
   function ask() {
@@ -240,7 +262,7 @@
       Promise.resolve().then(function () { return 0; });
       (function verify(tries) {
         setTimeout(function () {
-          Promise.all([Promise.resolve(count()), serverProbe(), markedLocal()]).then(function (both) {
+          Promise.all([liveLocal(), serverProbe(), markedLocal()]).then(function (both) {
             var left = both[0], pr2 = both[1], marks = both[2];
             var onServer = pr2.ok ? Number(pr2.count || 0) : -1;
             var devEmpty = (left === 0 || left === null);

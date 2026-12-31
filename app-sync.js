@@ -479,6 +479,8 @@
     }).then(function (r) {
       if (!r || !r.ok) throw new Error((r && r.error) || 'enroll-failed');
       saveCfg({ url: url, deviceId: r.deviceId, key: key, label: label || 'جهاز مساعد', since: 0, lastSync: '', admin: false });
+      /* الجهاز بقى مربوط من جديد: الرابط مبقاش مطلوب تاني */
+      try { localStorage.removeItem('omda-revoked.v1'); } catch (e0) {}
       return r;
     });
   }

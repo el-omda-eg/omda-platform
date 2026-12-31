@@ -534,9 +534,48 @@ window.addEventListener("load",function(){try{if(window.OmdaStore&&window.OmdaSt
       return decodeURIComponent(atob(decodeURIComponent(m[1])));
     } catch (e) { return ''; }
   }
+  /* رابط الجهاز نفسه: #d=<deviceId> — بيفتح المنصة على طول ويسأل على كلمة سر
+     الجهاز بس. ده رابط المساعد الدائم بعد أول دخول. */
+  function devTarget() {
+    try {
+      var m = String(location.hash || '').match(/[#&]d=([^&]+)/);
+      return m ? decodeURIComponent(m[1]) : '';
+    } catch (e) { return ''; }
+  }
+  function stripHash() {
+    try { history.replaceState(null, '', location.pathname + location.search); }
+    catch (e) { try { location.hash = ''; } catch (e2) {} }
+  }
   function joinGate() {
+    var dv = devTarget();
+    if (dv) {
+      var c2 = cfg();
+      if (c2 && c2.deviceId && String(c2.deviceId) === String(dv)) { stripHash(); return; }
+      if (c2 && c2.deviceId) { stripHash(); toast('الرابط ده لجهاز تاني — افتح رابط جهازك.'); return; }
+      stripHash();
+      /* المتصفح اتمسح: مفيش مفتاح على الجهاز، فالرابط لوحده مش كفاية */
+      var w0 = document.createElement('div');
+      w0.id = 'omda-device-gone';
+      w0.setAttribute('dir', 'rtl');
+      w0.style.cssText = 'position:fixed;inset:0;z-index:2147483700;background:#061a1d;color:#f2fbfa;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;line-height:1.9';
+      w0.innerHTML = '<div style="max-width:360px"><div style="font-size:1.3rem;font-weight:800;margin-bottom:10px">الجهاز ده محتاج يدخل من جديد</div>' +
+        '<div style="color:#a9c9c6;font-size:14px">بيانات المتصفح على الجهاز ده اتمسحت، ومفتاح الجهاز كان عليها. اطلب من صاحب المنصة دعوة جديدة (رابط + باسورد) وهتدخل في دقيقة.</div></div>';
+      document.body.appendChild(w0);
+      return;
+    }
     var target = joinTarget();
     if (!target) return;
+    /* الجهاز مربوط خلاص: رابط الدعوة مفتاح دخول لمرة واحدة بس. بعد الربط
+       الرابط بيفتح المنصة عادي ويسأل على كلمة سر الجهاز نفسه، ومش بيرجع
+       لشاشة «ربط الجهاز» ولا بيطلب باسورد من محمد تاني. */
+    var paired = cfg();
+    var wasRevoked = false;
+    try { wasRevoked = localStorage.getItem('omda-revoked.v1') === '1'; } catch (e) {}
+    if (paired && paired.url && paired.deviceId && paired.key && !wasRevoked) {
+      try { history.replaceState(null, '', location.pathname + location.search); }
+      catch (e) { try { location.hash = ''; } catch (e2) {} }
+      return;
+    }
     var oldRev = document.getElementById('omda-revoked');
     if (oldRev && oldRev.parentNode) oldRev.parentNode.removeChild(oldRev);
     var wrap = document.createElement('div');
@@ -582,6 +621,18 @@ window.addEventListener("load",function(){try{if(window.OmdaStore&&window.OmdaSt
           g.style.cssText = 'font-size:1.5rem;font-weight:800;text-align:center;line-height:1.9';
           g.textContent = 'أهلا' + (nm ? ' ' + nm : '');
           card.appendChild(g);
+          /* رابط الجهاز: يتفتح بعد كده ويسأل على كلمة سر الجهاز بس */
+          try {
+            var cj = cfg();
+            if (cj && cj.deviceId) {
+              var myLink = location.origin + location.pathname + '#d=' + encodeURIComponent(cj.deviceId);
+              var lb = document.createElement('div');
+              lb.style.cssText = 'margin-top:14px;padding:12px;border:1px solid #14524d;border-radius:12px;background:#08282a;text-align:right';
+              lb.innerHTML = '<div style="font-size:13px;color:#9fc4bf;margin-bottom:6px">رابط الجهاز ده — احفظه، ده اللي هتدخل بيه بعد كده:</div>' +
+                '<div style="font-size:11px;direction:ltr;text-align:left;word-break:break-all;color:#5eead4">' + myLink.replace(/</g, '&lt;') + '</div>';
+              card.appendChild(lb);
+            }
+          } catch (e) {}
           setTimeout(function () {
             try { sessionStorage.setItem('omda-unlocked', '1'); } catch (e) {}
             /* بعد الربط لازم خطوة كلمة سر الجهاز — من غيرها الرجوع بعد مسح المتصفح مستحيل.
@@ -646,6 +697,7 @@ window.addEventListener("load",function(){try{if(window.OmdaStore&&window.OmdaSt
       body: JSON.stringify({ action: 'aiStatus', device: c.deviceId, key: c.key })
     }).then(function (r) { return r.json(); }).then(function (j) {
       if (j && j.ok === false) {
+        try { localStorage.setItem('omda-revoked.v1', '1'); } catch (e0) {}
         revokedOut();
         setTimeout(function () { try { if (typeof window.__omdaWipeAll === 'function') window.__omdaWipeAll(); } catch (e) {} }, 1500);
         setTimeout(function () { try { if (typeof window.__omdaWipeAll === 'function') window.__omdaWipeAll(); } catch (e) {} }, 4000);
