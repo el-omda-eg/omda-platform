@@ -392,7 +392,22 @@
           pushRows.push({ sid: sid, json: JSON.stringify(row), t: t, del: row[23] || '' });
         });
 
+        /* السيرفر فاضي تمامًا (مفيش أي صف) والجهاز لسه شايل طلبة: الصفوف دي
+           مش موجودة على السيرفر، فبتتشال من الجهاز من غير أي زرار. مش بنعمل
+           كده لو فيه أي تغيير محلي مستني يترفع — شغل الأوفلاين مبيتضيعش. */
+        var pruned = 0;
+        var canPrune = !!res.pruneAll && (Number(c.since || 0) > 0 || !!c.lastSync);
+        if (canPrune && merged.length) {
+          /* السيرفر فاضي تمامًا: الصفوف دي مش موجودة عليه، فبتتشال من الجهاز.
+             بنمنع الدفع كمان، وإلا كنا رفعناها ورجّعناها للسيرفر تاني. */
+          pruned = merged.length;
+          merged.length = 0;
+          addedRows.length = 0;
+          pushRows.length = 0;
+          changed = true;
+        }
         var out = { pulled: pulled, pushed: 0, conflicts: (res.rejects || []).length, changed: changed || pulled > 0 };
+        if (pruned) out.pruned = pruned;
         var chain = Promise.resolve({ rev: res.rev });
         if (pushRows.length) {
           /* البوابة بترفض أكتر من ٤٠٠ سطر في الطلب الواحد، فبنرفع على دفعات */
@@ -439,7 +454,7 @@
             out.written = ok;
             /* ريفريش بس لما حاجة نزلت من السيرفر. لو إحنا اللي رفعنا بس،
                الصفحة عندها البيانات أصلاً والريفريش بيضيّع ثانية أو اتنين. */
-            if (ok && out.pulled > 0) out.reload = true;
+            if (ok && (out.pulled > 0 || out.pruned)) out.reload = true;
             return out;
           });
         });
