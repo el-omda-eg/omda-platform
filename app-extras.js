@@ -114,15 +114,16 @@
 
   /* بنحوّل صفوف الجهاز لحذف (علامة تاريخ) بدل ما نمسحها من المخزن:
      كده المزامنة بترفع الحذف للسيرفر، ومفيش نسخة قديمة ترجّع الطلبة تاني. */
+  /* ممنوع نمسح الصفوف من المخزن: لو المخزن رجع فاضي (أو القراءة فشلت) بنقول
+     كده بصراحة، ومبنكتبش فاضي — الكتابة الفاضية هي اللي كانت بتشيل الطلبة من
+     غير ما تحط عليهم علامة حذف، فالسيرفر ماكانش بيوصله حاجة. */
   function markLocalDeleted() {
     var day = new Date().toISOString().slice(0, 10);
     var st = window.OmdaStore;
-    if (!st || !st.load || !st.saveStudents) {
-      try { window.__omdaWipeAll(); } catch (e) {}
-      return Promise.resolve([]);
-    }
+    if (!st || !st.load || !st.saveStudents) return Promise.resolve({ ids: [], why: 'no-store' });
     return st.load().then(function (cur) {
       var rows = (cur && cur.rows) || [];
+      if (!rows.length) return { ids: [], why: 'empty-store' };
       var ids = [];
       var next = rows.map(function (r) {
         if (!Array.isArray(r)) return r;
@@ -131,8 +132,10 @@
         copy[23] = copy[23] || day;
         return copy;
       });
-      return st.saveStudents(next).then(function () { return ids.filter(Boolean); });
-    }).catch(function () { try { window.__omdaWipeAll(); } catch (e) {} return []; });
+      return st.saveStudents(next).then(function (res) {
+        return { ids: ids.filter(Boolean), why: (res && res.ok === false) ? 'save-failed' : 'ok' };
+      });
+    }).catch(function () { return { ids: [], why: 'load-failed' }; });
   }
 
   /* الحذف لازم يوصل السيرفر بنفس النداء: الطابور لوحده مش بيتبعت من المحرك الحالي،
@@ -213,20 +216,27 @@
       yes.textContent = 'بامسح…';
       Promise.resolve(wipeEverywhere(srv.sids)).then(function (sids) {
         try { allSids = (sids || []).slice(); } catch (e) {}
-        return markLocalDeleted().then(function (localSids) {
+        return markLocalDeleted().then(function (mk) {
+          var localSids = (mk && mk.ids) || [];
+          wipeWhy = (mk && mk.why) || '';
           /* كل الصفوف — اللي على الجهاز واللي على السيرفر بس. علامة الحذف لازم
-             توصل السيرفر من نفس النداء، مش مستنية مزامنة ممكن تكون واقفة. */
+             توصل السيرفر من نفس النداء، مش مستنية مزامنة ممكن تكون واقفة.
+             ولو المخزن المحلي رجع فاضي، بنبعت أرقام السيرفر برضه: الحذف مايتعلّقش
+             بحاجة على الجهاز. */
           var all = (sids || []).concat(localSids || []).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
-          return pushDeletes(all).then(function () {
+          if (!all.length) { try { var w0 = count(); if (w0) window.__omdaWipeMarked = (window.__omdaWipeMarked || 0); } catch (e) {} }
+          return pushDeletes(all).then(function (sent) {
+            pushSent = sent || 0;
+            /* الشاشة تتنضف بس بعد ما السيرفر يستلم الحذف: التنضيف بيكتب [] على
+               الجهاز، ولو حصل قبل الرفع كانت العلامات بتضيع زي ما حصل. */
+            if (pushSent > 0) { try { window.__omdaWipeAll(); } catch (e) {} }
             try { if (window.OmdaSync && window.OmdaSync.syncNow) window.OmdaSync.syncNow(); } catch (e) {}
           });
         });
-      }).catch(function () {
-        try { window.__omdaWipeAll(); } catch (e) {}
-      });
+      }).catch(function () { wipeWhy = 'chain-failed'; });
       /* مفيش «اتمسح ✓» غير لما السيرفر نفسه يتأكد إنه بقى فاضي.
          الجهاز ممكن يكون فاضي والسيرفر لسه فيه كل الطلبة — ده اللي حصل فعلًا. */
-      var allSids = [];
+      var allSids = [], wipeWhy = '', pushSent = 0;
       Promise.resolve().then(function () { return 0; });
       (function verify(tries) {
         setTimeout(function () {
@@ -242,7 +252,13 @@
               var why2 = (onServer < 0)
                 ? 'ومش قادر أقرا السيرفر دلوقتي أصلًا.'
                 : (marks === 0
-                  ? 'علامات المسح مااتكتبتش على الجهاز نفسه، فمفيش حاجة تتبعت للسيرفر.'
+                  ? (wipeWhy === 'empty-store'
+                    ? 'المخزن على الجهاز رجع فاضي، فمكانش فيه صفوف تتحط عليها علامة مسح.'
+                    : (wipeWhy === 'load-failed' || wipeWhy === 'no-store'
+                      ? 'مقدرتش أقرا طلبة الجهاز عشان أحط عليهم علامة مسح.'
+                      : (pushSent > 0
+                        ? ('بعتّ ' + ar0c(pushSent) + ' حذف للسيرفر بس السيرفر لسه بيرجعهم.')
+                        : 'علامات المسح مااتكتبتش على الجهاز نفسه، فمفيش حاجة تتبعت للسيرفر.')))
                   : ('علامات المسح على الجهاز (' + ar0c(marks) + ') بس السيرفر مارفضهاش أو مالمزامنةش.'));
               m.card.innerHTML = '<div style="font-size:15px;font-weight:800;margin-bottom:8px;color:#ffd9d9">الجهاز اتمسح، والسيرفر لسه فيه ' + (onServer < 0 ? 'الطلبة' : arCount(onServer)) + '</div>' +
                 '<div style="font-size:14px;color:#ffd9d9;margin-bottom:14px">' + why2 + ' جرّب تاني، ولو فضل كده شوف شاشة ☁: لازم تكون مكتوب فيها «متصل بالسيرفر ✓».</div>' +
