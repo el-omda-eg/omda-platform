@@ -309,6 +309,66 @@
     return ar0((Math.max(0, ms || 0) / 1000).toFixed(1)).replace('.', '٫');
   }
 
+  /* النسخ القديمة: قراءة ومسح */
+  function readLegacyRows() {
+    var legacy = ['sc-students.v3.0', 'sc-students.v3.1', 'sc-students.v3.2', 'sc-students.v3.3', 'sc-students.v2'];
+    var out = [];
+    for (var i = 0; i < legacy.length; i++) {
+      var raw = null;
+      try { raw = localStorage.getItem(legacy[i]); } catch (e) { raw = null; }
+      if (!raw) continue;
+      try { var arr = JSON.parse(raw); if (Array.isArray(arr) && arr.length) out = out.concat(arr); } catch (e2) {}
+    }
+    return out;
+  }
+  function dropLegacyRows() {
+    var legacy = ['sc-students.v3.0', 'sc-students.v3.1', 'sc-students.v3.2', 'sc-students.v3.3', 'sc-students.v2'];
+    for (var i = 0; i < legacy.length; i++) { try { localStorage.removeItem(legacy[i]); } catch (e) {} }
+  }
+  /* المخزن الحقيقي بس — من غير أي رجوع للنسخ القديمة. مهم: القارئ العادي
+     بيرجع صفوف القديم لو المخزن فاضي، فلو استخدمنا هنا كان الترحيل هيفتكر
+     إن الصفوف اتحفظت وهي لسه في القديم، وبعدها يمسحها. */
+  function readStoreRows() {
+    try {
+      if (window.OmdaStore && window.OmdaStore.active && window.OmdaStore.active() && window.OmdaStore.load) {
+        return Promise.resolve(window.OmdaStore.load()).then(function (r) { return (r && r.rows) || []; }).catch(function () { return []; });
+      }
+    } catch (e0) {}
+    var jobs = CHUNK.map(function (k) {
+      var raw = null;
+      try { raw = localStorage.getItem(k); } catch (e1) { raw = null; }
+      if (!raw) return Promise.resolve([]);
+      var val;
+      try { val = JSON.parse(raw); } catch (e2) { val = raw; }
+      return unpack(String(val || '')).then(function (txt) {
+        if (!txt) return [];
+        try { var arr = JSON.parse(txt); return Array.isArray(arr) ? arr : []; } catch (e3) { return []; }
+      }).catch(function () { return []; });
+    });
+    return Promise.all(jobs).then(function (parts) {
+      var out = [];
+      parts.forEach(function (x) { out = out.concat(x); });
+      return out;
+    });
+  }
+  /* ترحيل مرة واحدة: اللي في النسخ القديمة بيتحول للمخزن، وبعد ما نتأكد
+     إنه بقى فيه فعلًا بنمسح القديم. لو الكتابة فشلت، القديم بيفضل مكانه. */
+  function ensureMigrated() {
+    return readStoreRows().then(function (rows) {
+      if (rows && rows.length) { dropLegacyRows(); return { ok: true, why: 'have', n: rows.length }; }
+      var legacy = readLegacyRows();
+      if (!legacy.length) return { ok: true, why: 'empty' };
+      return writeRows(legacy).then(function (ok) {
+        if (!ok) return { ok: false, why: 'write-failed', n: legacy.length };
+        return readStoreRows().then(function (back) {
+          if (!back || !back.length) return { ok: false, why: 'not-stored', n: legacy.length };
+          dropLegacyRows();
+          return { ok: true, why: 'legacy', n: back.length };
+        });
+      });
+    }).catch(function () { return { ok: false, why: 'failed' }; });
+  }
+
   function syncOnce() {
     var c = cfg();
     if (!c || !c.deviceId || !c.key || !c.url) return Promise.resolve({ skipped: 'not-configured' });
@@ -316,6 +376,16 @@
     if (busy && (Date.now() - busyAt) < 45000) return Promise.resolve({ skipped: 'busy' });
     busy = true;
     busyAt = Date.now();
+    return ensureMigrated().then(function (m) {
+      /* لو الترحيل فشل، الصفوف لسه في القديم والمخزن فاضي — أي مزامنة هنا
+         معناها تنضيف يمسحها. بنقف لحد ما الترحيل ينجح. */
+      if (m && m.ok === false) { busy = false; return { skipped: 'migrate-failed', why: m.why }; }
+      return doSync();
+    }).catch(function (e) { busy = false; throw e; });
+  }
+
+  function doSync() {
+    var c = cfg();
     var ts = lsGet(TS_KEY, {});
     var now = Date.now();
     var t0 = now;

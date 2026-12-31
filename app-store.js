@@ -77,8 +77,17 @@
      بيفضل على نفس المفتاح بعد أي إعادة تحميل. */
   function sidOf(row) {
     if (!row) return '';
-    if (looksLikeSid(row[22])) return row[22];
-    return 'k' + hashOf([row[4], row[1], row[3], row[0]].map(function (x) { return String(x == null ? '' : x); }).join('|'));
+    var arr = Array.isArray(row);
+    var sid = arr ? row[22] : (row.sid || row.id2 || '');
+    if (looksLikeSid(sid)) return String(sid);
+    /* الطالب ممكن يوصل هنا ككائن (من حالة الصفحة) أو كصف (من التخزين).
+       من غير قراءة الشكلين، كل الطلبة بياخدوا نفس المفتاح وبيتحطوا فوق
+       بعض في المخزن — ده اللي كان بيخلي طالب يختفي ورا طالب. */
+    var code = arr ? row[4] : (row.code != null ? row.code : row.roll);
+    var name = arr ? row[1] : row.name;
+    var phone = arr ? row[3] : row.phone;
+    var ident = arr ? row[0] : (row.id != null ? row.id : '');
+    return 'k' + hashOf([code, name, phone, ident].map(function (x) { return String(x == null ? '' : x); }).join('|'));
   }
   function fingerprint(row) {
     try { return JSON.stringify(row); } catch (e) { return ''; }
@@ -272,9 +281,35 @@
   }
 
   /* نفس saveAll بس بتاخد طلبة التطبيق (كائنات) وتحولهم لصفوف الأول */
+  function num36(v) { var n = Number(v); if (!isFinite(n)) n = 0; return n.toString(36); }
+  function joinGrades(g) { if (Array.isArray(g)) return g.join(','); return g == null ? '' : String(g); }
+  function joinResults(r) {
+    if (Array.isArray(r)) return r.map(function (t) { return String(t && t.e != null ? t.e : '') + ':' + String(t && t.s != null ? t.s : ''); }).join(';');
+    return r == null ? '' : String(r);
+  }
+  function asJson(v) { if (typeof v === 'string') return v; try { return JSON.stringify(v == null ? {} : v); } catch (e) { return '{}'; } }
+  /* نفس ترتيب أعمدة الصف اللي التطبيق بيكتبه. بنستخدمه لما التحويل بتاع
+     التطبيق يفشل، عشان الطالب مايتضيعش. */
+  function rowFromObject(o) {
+    if (Array.isArray(o)) return o;
+    return [
+      o.id != null ? o.id : '', o.name || '', o.grade || '', o.phone || '', o.code != null ? o.code : (o.roll || ''),
+      o.notes || '', o.user || '', o.pass || '',
+      (o.custom ? 1 : 0) + (o.sent ? 2 : 0), o.roll || '',
+      joinGrades(o.grades), num36(o.att), num36(o.pay), joinResults(o.results),
+      o.parent || '', o.group || '', num36(o.hw),
+      o.attDates ? asJson(o.attDates) : '', o.payDates ? asJson(o.payDates) : '',
+      asJson(o.attLate || {}), asJson(o.hwGrades || {}), asJson(o.attTimes || {}),
+      o.sid || '', o.delAt || ''
+    ];
+  }
   function saveStudents(students, toRow) {
-    var rows = (students || []).map(function (st) {
-      try { return toRow ? toRow(st) : st; } catch (e) { return st; }
+    /* لو التحويل بتاع التطبيق فشل، بنحوّل الصف هنا بدل ما نخزّن الكائن الخام
+       (الكائن الخام بياخد مفتاح غلط وبيغطي على طالب تاني) أو نرميه (ده اللي
+       كان بيضيّع الطلبة اللي جايين من النسخ القديمة). */
+    var rows = [];
+    (students || []).forEach(function (st) {
+      try { rows.push(toRow ? toRow(st) : st); } catch (e) { try { rows.push(rowFromObject(st)); } catch (e2) {} }
     });
     return saveAll(rows);
   }
