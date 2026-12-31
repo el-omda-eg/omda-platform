@@ -199,6 +199,14 @@
 
   /* بيكتب الصفوف اللي اتغيرت بس، وبيشيل اللي اتمسح */
   function saveAll(rows) {
+    /* ممنوع أي كتابة قبل ما القراءة الأولى تخلص: حالة الصفحة الابتدائية فاضية،
+       ولو اتكتبت على المخزن بتمسح الطلبة اللي فيه (ده اللي كان بيخلي الجهاز
+       يبعت الطالب للسيرفر وبعدها يقول معايا صفر). */
+    if (!loaded) return Promise.resolve({ ok: false, why: 'not-loaded', written: 0, failed: 0, removed: 0, total: (rows || []).length });
+    /* وممنوع نكتب مجموعة فاضية فوق مخزن فيه صفوف، إلا في المسح المتعمد. */
+    if (!(rows || []).length && (lastRows || []).length > 0 && !window.__omdaAllowEmptySave) {
+      return Promise.resolve({ ok: false, why: 'empty-guard', written: 0, failed: 0, removed: 0, total: 0 });
+    }
     if (window.OmdaIDB && window.OmdaIDB.ready()) return saveAllIDB(rows);
     rows = withPulled(rows || []);
     var base = snapshot || {};

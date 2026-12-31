@@ -153,11 +153,20 @@
 
   /* ------------------------------------------------------------ local rows */
   function readRows() {
+    var storeRead = null;
     try {
       if (window.OmdaStore && window.OmdaStore.active && window.OmdaStore.active()) {
-        return window.OmdaStore.load().then(function (r) { return (r && r.rows) || []; });
+        storeRead = window.OmdaStore.load().then(function (r) { return (r && r.rows) || []; });
       }
-    } catch (e0) {}
+    } catch (e0) { storeRead = null; }
+    var old = readOldStores();
+    if (storeRead) return storeRead.then(function (rr) { return (rr && rr.length) ? rr : old; });
+    return old;
+  }
+
+  /* ملفات v4 والنسخ القديمة: بتتقرا لما المخزن يبقى فاضي، عشان العدد
+     والقايمة والمزامنة ما يقولوش صفر وفيه طلبة. */
+  function readOldStores() {
     var jobs = CHUNK.map(function (k) {
       var raw = localStorage.getItem(k);
       if (!raw) return Promise.resolve([]);
@@ -171,7 +180,16 @@
     return Promise.all(jobs).then(function (parts) {
       var out = [];
       parts.forEach(function (p) { out = out.concat(p); });
-      return out;
+      if (out.length) return out;
+      var legacy = ['sc-students.v3.0', 'sc-students.v3.1', 'sc-students.v3.2', 'sc-students.v3.3', 'sc-students.v2'];
+      var o2 = [];
+      for (var li = 0; li < legacy.length; li++) {
+        var raw2 = null;
+        try { raw2 = localStorage.getItem(legacy[li]); } catch (e5) { raw2 = null; }
+        if (!raw2) continue;
+        try { var a2 = JSON.parse(raw2); if (Array.isArray(a2) && a2.length) o2 = o2.concat(a2); } catch (e6) {}
+      }
+      return o2;
     });
   }
 
@@ -233,7 +251,8 @@
     try {
       if (window.OmdaStore && window.OmdaStore.saveAll) {
         jobs.push(Promise.resolve(window.OmdaStore.load ? window.OmdaStore.load() : null)
-          .then(function () { return window.OmdaStore.saveAll([]); })
+          .then(function () { window.__omdaAllowEmptySave = true; return window.OmdaStore.saveAll([]); })
+          .then(function (r) { window.__omdaAllowEmptySave = false; return r; }, function (e) { window.__omdaAllowEmptySave = false; throw e; })
           .catch(function () { return false; }));
       }
     } catch (e0) {}
