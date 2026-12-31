@@ -538,7 +538,12 @@
             try { var larr = JSON.parse(lraw); if (Array.isArray(larr) && larr.length) legacyLeft += larr.length; } catch (eL) {}
           }
         } catch (eL2) {}
-        var canPrune = serverEmpty && !localOnly && !legacyLeft && (Number(c.since || 0) > 0 || !!c.lastSync);
+        /* شغل المساعد اللي بيتعمل من غير نت: أي صف اتغير على الجهاز ولسه ما
+           وصلش السيرفر (بصمته مختلفة عن آخر واحدة اترفعت) معناه إن فيه شغل
+           حقيقي هنا. التنضيف ممنوع يمسحه، حتى لو السيرفر بقى فاضي. */
+        var dirtyCount = 0;
+        try { dirtyCount = Object.keys(dirty).length; } catch (eD) { dirtyCount = 0; }
+        var canPrune = serverEmpty && !localOnly && !legacyLeft && !dirtyCount && (Number(c.since || 0) > 0 || !!c.lastSync);
         if (canPrune) {
           /* السيرفر فاضي تمامًا: مفيش حاجة المفروض تفضل على الجهاز. بنمسح كل
              المخازن (حتى لو القارئ اللي هنا شايف صفر) عشان مفيش عدّاد يفضل
