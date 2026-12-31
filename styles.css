@@ -250,7 +250,7 @@ a.sc-student-btn, a.sc-student-btn:visited { display: inline-flex; align-items: 
 .sc-card-print .sc-card-name { color: #ffffff; }
 .sc-card-print .sc-card-line { color: #9fd8cc; }
 .sc-card-print .sc-card-code { color: #d8b56a; }
-.sc-card-qr { width: 92px; height: 92px; flex: 0 0 92px; }
+.sc-card-qr { width: 92px; height: 92px; flex: 0 0 92px; background: #fff; border-radius: 0; box-shadow: none; }
 .sc-card-qr svg { width: 100%; height: 100%; display: block; }
 .sc-card-info { min-width: 0; }
 .sc-card-name { font-weight: 700; margin: 0 0 2px; font-size: 14px; }
