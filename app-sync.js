@@ -218,7 +218,25 @@
      أو ترجّع طلبة اتمسحوا. */
   function clearAllStores() {
     var jobs = [];
-    try { if (window.OmdaStore && window.OmdaStore.saveAll) jobs.push(Promise.resolve(window.OmdaStore.saveAll([])).catch(function () { return false; })); } catch (e0) {}
+    /* النسخ القديمة كمان: sc-students.v2 و sc-students.v3.x — التطبيق بيرجع
+       ليها لما ملفات v4 تبقى فاضية، فلو فضلت فيها طلبة العدّاد بيفضل يقول ١٥٠. */
+    try {
+      var kill = [], k;
+      for (var i0 = 0; i0 < localStorage.length; i0++) {
+        k = localStorage.key(i0);
+        if (k && k.indexOf('sc-students.') === 0) kill.push(k);
+      }
+      for (var j0 = 0; j0 < kill.length; j0++) { try { localStorage.removeItem(kill[j0]); } catch (e3) {} }
+    } catch (e4) {}
+    /* المخزن الجديد بيمسح اللي يعرفه من فهرسه — فلازم نقراه الأول، وإلا
+       saveAll([]) مبيشيلش حاجة وسكّان الشاشة يفضلوا ١٥٠. */
+    try {
+      if (window.OmdaStore && window.OmdaStore.saveAll) {
+        jobs.push(Promise.resolve(window.OmdaStore.load ? window.OmdaStore.load() : null)
+          .then(function () { return window.OmdaStore.saveAll([]); })
+          .catch(function () { return false; }));
+      }
+    } catch (e0) {}
     try {
       jobs.push(packChunks([]).then(function (chunks) {
         if (!chunks) return false;
@@ -418,14 +436,24 @@
            للسيرفر. pruneAll بييجي من البوابة الجديدة لما تتنشر. */
         var serverEmpty = !!res.pruneAll || Number(res.serverRows) === 0;
         var canPrune = serverEmpty && (Number(c.since || 0) > 0 || !!c.lastSync);
-        if (canPrune && merged.length) {
-          /* السيرفر فاضي تمامًا: الصفوف دي مش موجودة عليه، فبتتشال من الجهاز.
-             بنمنع الدفع كمان، وإلا كنا رفعناها ورجّعناها للسيرفر تاني. */
+        if (canPrune) {
+          /* السيرفر فاضي تمامًا: مفيش حاجة المفروض تفضل على الجهاز. بنمسح كل
+             المخازن (حتى لو القارئ اللي هنا شايف صفر) عشان مفيش عدّاد يفضل
+             يقول ١٥٠. بنمنع الدفع كمان، وإلا كنا رجّعنا الصفوف للسيرفر. */
           pruned = merged.length;
           merged.length = 0;
           addedRows.length = 0;
           pushRows.length = 0;
           changed = true;
+          var prunedRev = '';
+          try { prunedRev = localStorage.getItem('omda-pruned.v1') || ''; } catch (e6) {}
+          if (String(prunedRev) !== String(res.rev)) {
+            try { localStorage.setItem('omda-pruned.v1', String(res.rev)); } catch (e7) {}
+            setTimeout(function () {
+              try { clearAllStores(); } catch (e8) {}
+              setTimeout(function () { try { location.reload(); } catch (e9) {} }, 500);
+            }, 0);
+          }
         }
         var out = { pulled: pulled, pushed: 0, conflicts: (res.rejects || []).length, changed: changed || pulled > 0 };
         if (pruned) out.pruned = pruned;
@@ -473,7 +501,11 @@
           } catch (e) {}
           return writeRows(merged).then(function (ok) {
             out.written = ok;
-            if (pruned) { try { clearAllStores(); } catch (e2) {} }
+            if (pruned) {
+              try { clearAllStores(); } catch (e2) {}
+              /* الشاشة لازم تتبني تاني من نفس المصدر، وإلا العدّاد يفضل على القديم */
+              setTimeout(function () { try { location.reload(); } catch (e5) {} }, 900);
+            }
             /* ريفريش بس لما حاجة نزلت من السيرفر. لو إحنا اللي رفعنا بس،
                الصفحة عندها البيانات أصلاً والريفريش بيضيّع ثانية أو اتنين. */
             if (ok && (out.pulled > 0 || out.pruned)) out.reload = true;
