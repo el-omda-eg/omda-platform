@@ -5,6 +5,10 @@
    بننزّل اللي اتغير، وبعدها بنعيد تحميل الصفحة عشان التطبيق يشوف الجديد. */
 (function () {
   'use strict';
+  /* مخزن واحد للطلبة: بنقفل المخزن التاني خالص، فكل الشاشات والمزامنة
+     والمسح بيقروا ويكتبوا في نفس المكان. اللي ليه صفوف في المكان التاني
+     بيترحّل تلقائي أول ما الصفحة تفتح (ensureMigrated). */
+  try { window.OmdaStoreUseV5 = false; } catch (e0) {}
 
   var CFG_KEY = 'omda-sync.v1';
   var TS_KEY = 'omda-sync-ts.v1';
@@ -171,7 +175,22 @@
     return Promise.all(jobs).then(function (parts) {
       var out = [];
       parts.forEach(function (p) { out = out.concat(p); });
-      return out;
+      if (out.length) return out;
+      /* نفس ترتيب الشاشة: لو ملفات v4 فاضية، الشاشة بتقرا من النسخ القديمة
+         (v3 و v2). المزامنة لازم تقرا من نفس المكان، وإلا العدد والقايمة
+         والسيرفر يبقوا تلات إجابات مختلفة. */
+      var legacy = ['sc-students.v3.0', 'sc-students.v3.1', 'sc-students.v3.2', 'sc-students.v3.3', 'sc-students.v2'];
+      var old2 = [];
+      for (var li = 0; li < legacy.length; li++) {
+        var raw2 = null;
+        try { raw2 = localStorage.getItem(legacy[li]); } catch (e5) { raw2 = null; }
+        if (!raw2) continue;
+        try {
+          var arr2 = JSON.parse(raw2);
+          if (Array.isArray(arr2) && arr2.length) { old2 = old2.concat(arr2); }
+        } catch (e6) {}
+      }
+      return old2;
     });
   }
 
@@ -290,6 +309,43 @@
     return ar0((Math.max(0, ms || 0) / 1000).toFixed(1)).replace('.', '٫');
   }
 
+  /* ترحيل مرة واحدة: أي صفوف في المخزن التاني أو في المفاتيح القديمة بتتنقل
+     لمكان واحد، والمفاتيح القديمة بتتشال. بعد كده مفيش مكان تاني يقرا منه. */
+  function readLegacyRows() {
+    var legacy = ['sc-students.v3.0', 'sc-students.v3.1', 'sc-students.v3.2', 'sc-students.v3.3', 'sc-students.v2'];
+    var out = [];
+    for (var i = 0; i < legacy.length; i++) {
+      var raw = null;
+      try { raw = localStorage.getItem(legacy[i]); } catch (e) { raw = null; }
+      if (!raw) continue;
+      try { var arr = JSON.parse(raw); if (Array.isArray(arr) && arr.length) out = out.concat(arr); } catch (e2) {}
+    }
+    return out;
+  }
+  function dropLegacyRows() {
+    var legacy = ['sc-students.v3.0', 'sc-students.v3.1', 'sc-students.v3.2', 'sc-students.v3.3', 'sc-students.v2'];
+    for (var i = 0; i < legacy.length; i++) { try { localStorage.removeItem(legacy[i]); } catch (e) {} }
+  }
+  function ensureMigrated() {
+    return readRows().then(function (rows) {
+      if (rows && rows.length) { dropLegacyRows(); return { ok: true, why: 'have', n: rows.length }; }
+      var legacy = readLegacyRows();
+      if (legacy.length) {
+        return writeRows(legacy).then(function () { dropLegacyRows(); return { ok: true, why: 'legacy', n: legacy.length }; });
+      }
+      try {
+        if (window.OmdaStore && window.OmdaStore.load) {
+          return Promise.resolve(window.OmdaStore.load()).then(function (r) {
+            var rr = (r && r.rows) || [];
+            if (!rr.length) return { ok: true, why: 'empty' };
+            return writeRows(rr).then(function () { return { ok: true, why: 'store', n: rr.length }; });
+          }).catch(function () { return { ok: false, why: 'store-failed' }; });
+        }
+      } catch (e3) {}
+      return { ok: true, why: 'empty' };
+    }).catch(function () { return { ok: false, why: 'failed' }; });
+  }
+
   function syncOnce() {
     var c = cfg();
     if (!c || !c.deviceId || !c.key || !c.url) return Promise.resolve({ skipped: 'not-configured' });
@@ -297,6 +353,11 @@
     if (busy && (Date.now() - busyAt) < 45000) return Promise.resolve({ skipped: 'busy' });
     busy = true;
     busyAt = Date.now();
+    return ensureMigrated().then(function () { return doSync(); }).catch(function (e) { busy = false; throw e; });
+  }
+
+  function doSync() {
+    var c = cfg();
     var ts = lsGet(TS_KEY, {});
     var now = Date.now();
     var t0 = now;
@@ -435,7 +496,15 @@
         /* البوابة الحالية بترجّع serverRows أصلًا، فالتنضيف بيشتغل من غير أي تحديث
            للسيرفر. pruneAll بييجي من البوابة الجديدة لما تتنشر. */
         var serverEmpty = !!res.pruneAll || Number(res.serverRows) === 0;
-        var canPrune = serverEmpty && (Number(c.since || 0) > 0 || !!c.lastSync);
+        /* التنضيف بيمسح صفوف مش موجودة على السيرفر — فممنوع يشتغل وفيه أي صف
+           محلي لسه ما اترفعش. من غير الشرط ده، طالب لسه مضاف بيتمسح قبل ما
+           يوصل السيرفر (اللي حصل بعد 72). */
+        /* الصفوف اللي عمرها ما وصلت السيرفر (ملهاش وقت سيرفر) هي شغل محلي لسه
+           ما اترفعش — التنضيف ممنوع يمسها. اللي جاي من السيرفر قبل كده واتشال
+           منه دلوقتي، ده اللي بيتنضف. */
+        var localOnly = 0;
+        for (var pi = 0; pi < pushRows.length; pi++) { if (!ts[pushRows[pi].sid + ':t']) localOnly++; }
+        var canPrune = serverEmpty && !localOnly && (Number(c.since || 0) > 0 || !!c.lastSync);
         if (canPrune) {
           /* السيرفر فاضي تمامًا: مفيش حاجة المفروض تفضل على الجهاز. بنمسح كل
              المخازن (حتى لو القارئ اللي هنا شايف صفر) عشان مفيش عدّاد يفضل
@@ -450,8 +519,13 @@
           if (String(prunedRev) !== String(res.rev)) {
             try { localStorage.setItem('omda-pruned.v1', String(res.rev)); } catch (e7) {}
             setTimeout(function () {
-              try { clearAllStores(); } catch (e8) {}
-              setTimeout(function () { try { location.reload(); } catch (e9) {} }, 500);
+              /* بنستنى المسح يخلص فعلًا قبل الريفريش، وإلا الصفحة ترجع تقرا
+                 الصفوف القديمة اللي لسه مااتمسحتش. */
+              Promise.resolve().then(function () { return clearAllStores(); }).catch(function () {})
+                .then(function () {
+                  try { if (typeof window.__omdaWipeAll === 'function') window.__omdaWipeAll(); } catch (e10) {}
+                  setTimeout(function () { try { location.reload(); } catch (e9) {} }, 500);
+                });
             }, 0);
           }
         }
