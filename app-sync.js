@@ -435,7 +435,21 @@
         /* البوابة الحالية بترجّع serverRows أصلًا، فالتنضيف بيشتغل من غير أي تحديث
            للسيرفر. pruneAll بييجي من البوابة الجديدة لما تتنشر. */
         var serverEmpty = !!res.pruneAll || Number(res.serverRows) === 0;
-        var canPrune = serverEmpty && (Number(c.since || 0) > 0 || !!c.lastSync);
+        /* التنضيف بيمسح صفوف مش على السيرفر — فممنوع يشتغل وفيه أي صف
+           محلي لسه ما اترفعش (مالوش وقت سيرفر). من غير الشرط ده، طالب
+           لسه مضاف بيتمسح قبل ما يوصل السيرفر. */
+        var localOnly = 0;
+        for (var pi = 0; pi < pushRows.length; pi++) { if (!ts[pushRows[pi].sid + ':t']) localOnly++; }
+        var legacyLeft = 0;
+        try {
+          var lk = ['sc-students.v3.0', 'sc-students.v3.1', 'sc-students.v3.2', 'sc-students.v3.3', 'sc-students.v2'];
+          for (var li = 0; li < lk.length; li++) {
+            var lraw = localStorage.getItem(lk[li]);
+            if (!lraw) continue;
+            try { var larr = JSON.parse(lraw); if (Array.isArray(larr) && larr.length) legacyLeft += larr.length; } catch (eL) {}
+          }
+        } catch (eL2) {}
+        var canPrune = serverEmpty && !localOnly && !legacyLeft && (Number(c.since || 0) > 0 || !!c.lastSync);
         if (canPrune) {
           /* السيرفر فاضي تمامًا: مفيش حاجة المفروض تفضل على الجهاز. بنمسح كل
              المخازن (حتى لو القارئ اللي هنا شايف صفر) عشان مفيش عدّاد يفضل
