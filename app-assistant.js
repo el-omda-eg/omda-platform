@@ -296,6 +296,7 @@
   }
 
   function open() {
+    if (window.__omdaHelper && window.__omdaHelper()) return;
     close();
     root = el('div', { style: CSS, dir: 'rtl', id: 'omda-ai-screen' });
     document.body.appendChild(root);
@@ -904,6 +905,8 @@
   /* --------------------------------------------------------------- زر عائم */
   function fab() {
     if (document.getElementById('omda-ai-fab')) return;
+    /* جهاز المساعد: باب المساعد الذكي مش موجود خالص — مش مرفوض، بيتشال */
+    if (window.__omdaHelper && window.__omdaHelper()) return;
     var b = el('button', {
       id: 'omda-ai-fab', title: 'المساعد الذكي',
       style: 'position:fixed;left:60px;bottom:58px;z-index:2147482000;width:44px;height:44px;' +
