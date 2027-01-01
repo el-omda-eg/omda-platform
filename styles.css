@@ -375,6 +375,15 @@ a.sc-student-btn, a.sc-student-btn:visited { display: inline-flex; align-items: 
   border: 2px solid #ef4444 !important;
   box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.45) !important;
 }
+/* غايب في آخر حصة: إطار أصفر. ولو عليه فلوس كمان، الأحمر بره والأصفر جوه. */
+.sc-flash.sc-flash-prev-absent {
+  border: 2px solid #fbbf24 !important;
+}
+.sc-flash.sc-flash-prev-absent.sc-flash-unpaid {
+  border: 2px solid #ef4444 !important;
+  box-shadow: inset 0 0 0 2px #fbbf24, 0 0 0 1px rgba(239, 68, 68, 0.45) !important;
+  padding: 18px 20px !important;
+}
 .sc-flash .sc-undo-att {
   color: #fff !important;
   border: 1px solid rgba(147, 197, 253, 0.85) !important;

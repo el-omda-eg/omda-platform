@@ -705,6 +705,33 @@ window.addEventListener("load",function(){try{if(window.OmdaStore&&window.OmdaSt
     }).catch(function () {});
   }
 
+  /* هل الطالب كان غايب في آخر حصة اتسجلت لمجموعته؟ (المتأخر بيتحسب حاضر)
+     آخر حصة = أكبر أسبوع مسجل قبل الحصة اللي بنسجلها، والطالب لازم يكون له
+     تاريخ حضور قبل كده، وإلا مفيش «سابق» أصلاً. */
+  window.omdaPrevAbsent = function (students, st, curWeek) {
+    try {
+      curWeek = Number(curWeek) || 0;
+      if (!st || !(curWeek > 0)) return false;
+      var att = Number(st.att || 0);
+      var late = st.attLate || {};
+      function presentAt(w) {
+        if (Math.floor(att / Math.pow(2, w - 1)) % 2 === 1) return true;
+        return Number(late[String(w)] || 0) > 0;
+      }
+      var grp = String(st.group || '').trim();
+      var seen = {};
+      (students || []).forEach(function (x) {
+        if (String(x.group || '').trim() !== grp) return;
+        Object.keys(x.attDates || {}).forEach(function (k) { var w = Number(k); if (w >= 1) seen[w] = 1; });
+        Object.keys(x.attLate || {}).forEach(function (k) { var w = Number(k); if (w >= 1) seen[w] = 1; });
+      });
+      var weeks = Object.keys(seen).map(Number).filter(function (w) { return w < curWeek; }).sort(function (a, b) { return b - a; });
+      if (!weeks.length) return false;
+      var own = Object.keys(st.attDates || {}).map(Number).filter(function (w) { return w >= 1 && w < curWeek; });
+      if (!own.length) return false;
+      return !presentAt(weeks[0]);
+    } catch (e) { return false; }
+  };
   window.OmdaGate = { add: add, apply: apply, locked: locked, isOwner: isOwner, refreshOwner: refreshOwner, toast: toast };
   document.addEventListener('DOMContentLoaded', function () { setTimeout(joinGate, 400); setTimeout(revokedGate, 1400); setTimeout(refreshOwner, 900); });
   setTimeout(refreshOwner, 1600);
