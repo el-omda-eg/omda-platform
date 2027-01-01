@@ -382,7 +382,7 @@ a.sc-student-btn, a.sc-student-btn:visited { display: inline-flex; align-items: 
 .sc-flash.sc-flash-prev-absent.sc-flash-unpaid {
   border: 2px solid #fbbf24 !important;
   outline: 2px solid #ef4444 !important;
-  outline-offset: 2px !important;
+  outline-offset: 4px !important;
   box-shadow: none !important;
   padding: 18px 20px !important;
 }
